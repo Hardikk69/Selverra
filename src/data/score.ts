@@ -61,7 +61,7 @@ export async function checkLeads(leads: Lead[]): Promise<string> {
     body: JSON.stringify({ leads: leads.map(input) }),
   })
   const body = await res.json().catch(() => ({ error: `Server answered ${res.status}` }))
-  if (!res.ok) return `AI check failed: ${body.error}`
+  if (!res.ok || body.error) return `AI check failed: ${body.error}`
   Object.assign(SCORES, body.scores)
   changed()
   const flagged = leads.filter((l) => SCORES[l.id] && SCORES[l.id].label !== 'Genuine').length

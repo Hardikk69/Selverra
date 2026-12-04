@@ -220,8 +220,9 @@ const fill = <T,>(target: T[], rows: T[]) => void target.splice(0, target.length
 
 export async function loadMeta() {
   const res = await fetch('/api/meta')
-  const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
-  if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
+  // A static host answers an unknown path with index.html and 200: that is no API, not "no data".
+  const body = await res.json().catch(() => ({ error: `/api/meta is not served here (HTTP ${res.status}, not JSON)` }))
+  if (!res.ok || body.error || !Array.isArray(body.ads)) throw new Error(body.error ?? `HTTP ${res.status}`)
   const m = body as MetaData
 
   const from = attribute(m)
