@@ -33,12 +33,13 @@ function weekStart(d: Date) {
  *  time string ("Sat 14 · 12:00 PM"); everything else is due today. The day is
  *  taken as this month. */
 function dateOf(t: Task): string {
+  if (t.date) return t.date
   if (t.due !== 'upcoming') return iso(TODAY)
   const n = Number(t.time.match(/\d+/)?.[0])
   return Number.isFinite(n) ? iso(new Date(TODAY.getFullYear(), TODAY.getMonth(), n)) : iso(TODAY)
 }
 
-const timeOf = (t: Task) => (t.due === 'upcoming' ? t.time.split('· ')[1] ?? t.time : t.time)
+const timeOf = (t: Task) => t.at ?? (t.due === 'upcoming' ? t.time.split('· ')[1] ?? t.time : t.time)
 
 /** Minutes past midnight, for sorting a day's tasks into real clock order. */
 function minutesOf(t: Task) {

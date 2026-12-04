@@ -68,6 +68,11 @@ export interface Task {
   rep: string
   due: 'overdue' | 'today' | 'upcoming'
   done: boolean
+  /** YYYY-MM-DD, for tasks made in the CRM. due and time are worked out from it. */
+  date?: string
+  /** 24h HH:MM. */
+  at?: string
+  urgent?: boolean
 }
 
 export interface Campaign {

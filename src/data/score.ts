@@ -35,8 +35,9 @@ export const loadScores = () =>
     .then((s) => void Object.assign(SCORES, s))
     .catch(() => undefined)
 
-const input = (l: Lead): ScoreInput => {
+const input = (l: Lead, phoneCounts: Map<string, number>): ScoreInput => {
   const key = phoneKey(l.phone)
+  const count = key ? (phoneCounts.get(key) ?? 0) : 0
   return {
     id: l.id,
     name: l.name,
@@ -49,16 +50,21 @@ const input = (l: Lead): ScoreInput => {
     created: l.created,
     answers: l.answers,
     thread: l.thread,
-    samePhone: key ? LEADS.filter((x) => x.id !== l.id && phoneKey(x.phone) === key).length : 0,
+    samePhone: count > 1 ? count - 1 : 0,
   }
 }
 
 /** Scores these leads; the server skips any already scored and unchanged. Returns a line for a toast. */
 export async function checkLeads(leads: Lead[]): Promise<string> {
+  const phoneCounts = new Map<string, number>()
+  for (const x of LEADS) {
+    const k = phoneKey(x.phone)
+    if (k) phoneCounts.set(k, (phoneCounts.get(k) ?? 0) + 1)
+  }
   const res = await fetch('/api/score', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ leads: leads.map(input) }),
+    body: JSON.stringify({ leads: leads.map((l) => input(l, phoneCounts)) }),
   })
   const body = await res.json().catch(() => ({ error: `Server answered ${res.status}` }))
   if (!res.ok || body.error) return `AI check failed: ${body.error}`

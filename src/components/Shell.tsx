@@ -10,6 +10,19 @@ import {
   IconSync,
   IconTasks,
 } from './icons'
+import emblem from '../assets/emblem.png'
+import wordmark from '../assets/wordmark.png'
+
+/** A white-on-transparent logo PNG used as a mask, so its colour comes from the theme (bg-* class). */
+const Tinted = ({ src, label, className }: { src: string; label?: string; className: string }) => (
+  <span
+    role={label ? 'img' : undefined}
+    aria-label={label}
+    aria-hidden={label ? undefined : true}
+    className={`block shrink-0 ${className}`}
+    style={{ mask: `url(${src}) center / contain no-repeat`, WebkitMask: `url(${src}) center / contain no-repeat` }}
+  />
+)
 
 export type Route =
   | 'dashboard'
@@ -150,16 +163,11 @@ export function Shell({
         aria-label="Main menu"
         className="box-border flex h-screen w-[220px] shrink-0 flex-col gap-0.5 overflow-y-auto bg-rail p-2 sticky top-0"
       >
-        <div className="flex items-center gap-2.5 px-2.5 pt-1 pb-3">
-          <div
-            aria-hidden="true"
-            className="flex h-8 w-8 items-center justify-center rounded-[9px] bg-blush text-[15px] font-bold text-rail"
-          >
-            S
-          </div>
-          <div className="flex flex-col">
-            <span className="text-[15px] font-semibold text-white">Selverra</span>
-            <span className="text-xs text-rail-mute">Leads CRM</span>
+        <div className="flex items-center gap-3 px-2.5 pt-2 pb-4">
+          <Tinted src={emblem} className="h-10 w-5 bg-blush" />
+          <div className="flex flex-col gap-1.5">
+            <Tinted src={wordmark} label="Selverra" className="h-[13px] w-[94px] bg-white" />
+            <span className="text-[11px] tracking-[0.18em] text-rail-mute uppercase">Leads CRM</span>
           </div>
         </div>
 

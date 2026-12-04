@@ -5,7 +5,7 @@ import { IconBack, IconCalendar, IconPhone, IconPlus, SourceLogo } from '../comp
 import { AiBadge, Card, CardHead, Pill, Select, Toast } from '../components/ui'
 import { PARTS, SCORES, checkLeads, scoreBusy, useScores } from '../data/score'
 import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS } from '../data/store'
-import { COLLECTIONS, STAGES, STAGE_COLOR, TEMP_PILL, type Lead, type Stage, type Temp } from '../data/types'
+import { COLLECTIONS, STAGE_COLOR, TEMP_PILL, type Lead, type Stage, type Temp } from '../data/types'
 
 /** The stages a lead walks through in order. The rest are outcomes, shown apart. */
 const PATH: Stage[] = [
@@ -93,9 +93,6 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
   // A drag on the kanban wins over the lead's own stage.
   const stage = moved[L.id] ?? L.stage
   const setStage = (next: Stage) => setMoved((p) => ({ ...p, [L.id]: next }))
-  const [pick, setPick] = useState<Stage>(
-    PATH[Math.min(PATH.indexOf(stage) + 1, PATH.length - 1)],
-  )
   const [rep, setRep] = useState(L.rep)
   const [status, setStatus] = useState<Temp>(L.status)
   const [collection, setCollection] = useState(L.collection)
@@ -124,7 +121,7 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
     setToast('Note saved on this lead.')
   }
 
-  const changeStage = () => {
+  const changeStage = (pick: Stage) => {
     if (pick === stage) return
     setStage(pick)
     setToast(
@@ -197,74 +194,56 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
           </div>
         </div>
 
-        {/* Stage track: one segment per stage, filled up to the one reached. */}
-        <ol className="m-0 grid list-none gap-2 p-0 [grid-template-columns:repeat(auto-fit,minmax(74px,1fr))]">
-          {PATH.map((s, i) => (
-            <li key={s} className="flex flex-col gap-1.5">
-              <span
-                aria-hidden="true"
-                className="block h-1 rounded-full"
-                style={{ background: i <= reached ? STAGE_COLOR[stage] : 'var(--color-line)' }}
-              />
-              <span
-                className={`text-[11px] ${i === reached ? 'font-semibold text-ink' : 'font-medium text-ink-mute'}`}
+        {/* Stage track is the stage control: click a step to move the lead there. Dead-end outcomes sit beside it. */}
+        <div className="flex flex-wrap items-end gap-x-6 gap-y-3 border-t border-line-soft pt-4">
+          <ol aria-label="Stage" className="m-0 grid min-w-0 flex-1 basis-[480px] list-none gap-1.5 p-0 [grid-template-columns:repeat(auto-fit,minmax(70px,1fr))]">
+            {PATH.map((s, i) => (
+              <li key={s}>
+                <button
+                  type="button"
+                  aria-current={i === reached ? 'step' : undefined}
+                  onClick={() => changeStage(s)}
+                  title={i === reached ? 'Current stage' : 'Move to ' + s}
+                  className="group flex w-full cursor-pointer flex-col gap-1.5 rounded-md border-0 bg-transparent px-0 py-1 text-left"
+                >
+                  <span
+                    aria-hidden="true"
+                    className="block h-1.5 w-full rounded-full transition-opacity group-hover:opacity-70"
+                    style={{ background: i <= reached ? STAGE_COLOR[stage] : 'var(--color-line)' }}
+                  />
+                  <span
+                    className={`text-[11px] ${i === reached ? 'font-semibold text-ink' : 'font-medium text-ink-mute group-hover:text-ink'}`}
+                  >
+                    {s}
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ol>
+
+          <div role="group" aria-label="Other outcomes" className="flex items-center gap-1.5 border-l border-line-soft pl-6">
+            {OUTCOMES.map((s) => (
+              <button
+                key={s}
+                type="button"
+                aria-pressed={stage === s}
+                onClick={() => {
+                  setStage(s)
+                  setToast('Marked as ' + s + '. No follow-up task was created.')
+                }}
+                className={`min-h-8 cursor-pointer whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-semibold ${
+                  stage === s ? 'border-ink bg-chip text-ink' : 'border-line bg-surface text-ink-soft'
+                }`}
               >
                 {s}
-                {i === reached ? <span className="sr-only"> (current stage)</span> : null}
-              </span>
-            </li>
-          ))}
-        </ol>
-
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
-          <span className="text-ink-mute">Other outcomes:</span>
-          {OUTCOMES.map((s) => (
-            <button
-              key={s}
-              type="button"
-              aria-pressed={stage === s}
-              onClick={() => {
-                setStage(s)
-                setToast('Marked as ' + s + '. No follow-up task was created.')
-              }}
-              className={`min-h-8 cursor-pointer rounded-lg border px-2.5 text-[12px] font-semibold ${
-                stage === s ? 'border-ink bg-chip text-ink' : 'border-line bg-surface text-ink-soft'
-              }`}
-            >
-              {s}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-col gap-1.5 border-t border-line-soft pt-3.5">
-          <span className="text-xs font-medium text-ink-mute">Move this lead to</span>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <label className="w-[200px]">
-              <span className="sr-only">Next stage</span>
-              <select
-                value={pick}
-                onChange={(e) => setPick(e.target.value as Stage)}
-                className="min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
-              >
-                {STAGES.map((s) => (
-                  <option key={s}>{s}</option>
-                ))}
-              </select>
-            </label>
-            <button
-              type="button"
-              onClick={changeStage}
-              disabled={pick === stage}
-              className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              Change stage
-            </button>
+              </button>
+            ))}
           </div>
-          <p className="m-0 text-[12px] text-plum">
-            Leaving &ldquo;Messaged&rdquo; asks for the message that was sent.
-            &ldquo;Purchased&rdquo; asks what they bought.
-          </p>
         </div>
+        <p className="m-0 -mt-1 text-[12px] text-ink-mute">
+          Click a step to move this lead. Leaving &ldquo;Messaged&rdquo; asks for the message that was sent;
+          &ldquo;Purchased&rdquo; asks what they bought.
+        </p>
       </Card>
 
       {/* Left: the lead's own details. Right: who owns it and what happens next. */}

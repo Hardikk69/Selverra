@@ -1,4 +1,4 @@
-import { useMemo, useReducer, useState } from 'react'
+import { memo, useCallback, useMemo, useReducer, useState } from 'react'
 import type { Route } from '../components/Shell'
 import {
   IconExport,
@@ -26,17 +26,6 @@ import {
 
 const CAMPAIGN_NAMES = leadValues('campaign')
 const AD_SETS = leadValues('adset')
-
-/** The quick chips above the dropdowns. Each one is a saved slice of the filters. */
-const QUICK: { id: string; label: string; set?: Partial<Filters> }[] = [
-  { id: 'all', label: 'All leads' },
-  { id: 'new', label: 'New leads', set: { stage: 'New lead' } },
-  { id: 'unassigned', label: 'Unassigned', set: { rep: 'Unassigned' } },
-  { id: 'hot', label: 'Hot leads', set: { status: 'Hot' } },
-  { id: 'visits', label: 'Visits scheduled', set: { stage: 'Visit scheduled' } },
-  { id: 'purchased', label: 'Purchased', set: { stage: 'Purchased' } },
-  { id: 'future', label: 'Future contact', set: { stage: 'Future contact' } },
-]
 
 type Filters = LeadFilters
 const EMPTY = NO_FILTERS
@@ -74,38 +63,34 @@ function useFilters(moved: Record<string, Stage> = {}) {
   // Bumped after an import or add, since LEADS changes outside React.
   const [rev, refresh] = useReducer((n: number) => n + 1, 0)
   const [f, setF] = useKept<Filters>('filters', EMPTY)
-  const [{ q, quick }, setSearch] = useKept('search', { q: '', quick: 'all' })
+  const [{ q }, setSearch] = useKept('search', { q: '' })
   // Scores arrive in the background: their version re-runs the filter.
   const scored = useScores()
-  const setQ = (q: string) => setSearch((p) => ({ ...p, q }))
-  const setQuick = (quick: string) => setSearch((p) => ({ ...p, quick }))
+  const setQ = (q: string) => setSearch({ q })
   const set = (k: keyof Filters) => (v: string) => setF((p) => ({ ...p, [k]: v }))
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
-    const chip = QUICK.find((c) => c.id === quick)?.set
-    return LEADS.map(withMoves(moved)).filter(
-      (l) => searchHit(l, needle) && matchesFilters(l, f) && (!chip || matchesFilters(l, { ...NO_FILTERS, ...chip })),
-    )
-  }, [f, q, quick, moved, rev, scored])
+    return LEADS.map(withMoves(moved)).filter((l) => searchHit(l, needle) && matchesFilters(l, f))
+  }, [f, q, moved, rev, scored])
 
-  const dirty = q !== '' || quick !== 'all' || (Object.keys(f) as (keyof Filters)[]).some((k) => f[k] !== EMPTY[k])
+  const dirty = q !== '' || (Object.keys(f) as (keyof Filters)[]).some((k) => f[k] !== EMPTY[k])
   const reset = () => {
     setF(EMPTY)
     setQ('')
-    setQuick('all')
   }
-  return { f, set, rows, q, setQ, quick, setQuick, dirty, reset, refresh }
+  return { f, set, rows, q, setQ, dirty, reset, refresh }
 }
 
 type Bar = ReturnType<typeof useFilters>
 
 function FilterBar({ bar }: { bar: Bar }) {
-  const { f, set, q, setQ, quick, setQuick, dirty, reset } = bar
+  const { f, set, q, setQ, dirty, reset } = bar
   return (
-    <Card className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2.5">
-        <div className="relative w-[300px] shrink-0">
+    <Card className="grid grid-cols-2 items-end gap-3 md:grid-cols-3 lg:grid-cols-6">
+      <label className="col-span-2 flex flex-col gap-1 text-xs font-medium text-ink-mute">
+        Search
+        <span className="relative">
           <span className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-mute">
             <IconSearch />
           </span>
@@ -113,54 +98,29 @@ function FilterBar({ bar }: { bar: Bar }) {
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            aria-label="Search leads"
-            placeholder="Search name, phone or Instagram handle"
+            placeholder="Name, phone or Instagram handle"
             className="min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface py-0 pr-3 pl-9 text-[13px] text-ink placeholder:text-ink-mute"
           />
-        </div>
-
-        <div role="group" aria-label="Quick filters" className="flex flex-wrap items-center gap-2">
-          {QUICK.map((c) => {
-            const on = c.id === quick
-            return (
-              <button
-                key={c.id}
-                type="button"
-                aria-pressed={on}
-                onClick={() => setQuick(c.id)}
-                className={`min-h-10 cursor-pointer whitespace-nowrap rounded-full px-4 text-[13px] ${
-                  on
-                    ? 'border-0 bg-ink font-semibold text-white'
-                    : 'border border-[#DCD5D1] bg-surface font-medium text-ink-soft'
-                }`}
-              >
-                {c.label}
-              </button>
-            )
-          })}
-        </div>
-      </div>
-
-      <div className="flex flex-wrap items-end gap-3">
-        <Select label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
-        <Select label="Campaign" value={f.campaign} options={['All', ...CAMPAIGN_NAMES]} onChange={set('campaign')} />
-        <Select label="Ad set" value={f.adset} options={['All', ...AD_SETS]} onChange={set('adset')} />
-        <Select label="Source" value={f.source} options={['All', ...SOURCES]} onChange={set('source')} />
-        <Select label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
-        <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
-        <Select label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} onChange={set('rep')} />
-        <Select label="Date" value={f.date} options={['All time', 'This month', 'This week', 'Today']} onChange={set('date')} />
-        <MultiSelect label="AI genuineness" value={f.ai} options={AI_LABELS} onChange={set('ai')} />
-        {dirty ? (
-          <button
-            type="button"
-            onClick={reset}
-            className="min-h-10 cursor-pointer border-0 bg-transparent px-1 text-[13px] font-semibold text-plum underline"
-          >
-            Clear filters
-          </button>
-        ) : null}
-      </div>
+        </span>
+      </label>
+      <Select wide label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
+      <Select wide label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
+      <Select wide label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} onChange={set('rep')} />
+      <Select wide label="Date" value={f.date} options={['All time', 'This month', 'This week', 'Today']} onChange={set('date')} />
+      <Select wide label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
+      <Select wide label="Campaign" value={f.campaign} options={['All', ...CAMPAIGN_NAMES]} onChange={set('campaign')} />
+      <Select wide label="Ad set" value={f.adset} options={['All', ...AD_SETS]} onChange={set('adset')} />
+      <Select wide label="Source" value={f.source} options={['All', ...SOURCES]} onChange={set('source')} />
+      <MultiSelect wide label="AI genuineness" value={f.ai} options={AI_LABELS} onChange={set('ai')} />
+      {dirty ? (
+        <button
+          type="button"
+          onClick={reset}
+          className="min-h-10 cursor-pointer justify-self-start border-0 bg-transparent px-1 text-[13px] font-semibold text-plum underline"
+        >
+          Clear filters
+        </button>
+      ) : null}
     </Card>
   )
 }
@@ -183,9 +143,8 @@ function useLeadIO(go: (r: Route) => void, bar: Bar, moved: Record<string, Stage
   // The header Export starts from every lead (narrowed by the search box) with the page's filters preset, to change in the dialog.
   const exportFiltered = () => {
     const needle = bar.q.trim().toLowerCase()
-    const chip = QUICK.find((c) => c.id === bar.quick)?.set
     const pool = LEADS.map(withMoves(moved)).filter((l) => searchHit(l, needle))
-    exportLeads(pool, needle ? `the ${pool.length} leads matching “${bar.q.trim()}”` : 'all leads', { ...bar.f, ...chip })
+    exportLeads(pool, needle ? `the ${pool.length} leads matching “${bar.q.trim()}”` : 'all leads', bar.f)
   }
   const btn =
     'flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-sm font-semibold text-ink-soft'
@@ -267,6 +226,162 @@ function ViewSwitch({ view, go }: { view: 'list' | 'kanban'; go: (r: Route) => v
   )
 }
 
+const PAGE_SIZE = 50
+const KANBAN_BATCH = 25
+
+type LeadRowProps = {
+  l: Lead
+  score?: (typeof SCORES)[string]
+  checked: boolean
+  onToggle: (id: string) => void
+  onOpen: (id: string) => void
+  onCampaigns: () => void
+}
+
+const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onCampaigns }: LeadRowProps) {
+  const [initials, bg] = avatar(l.rep)
+  return (
+    <tr className="border-t border-line-soft align-top">
+      <td className="px-5 py-3">
+        <input
+          type="checkbox"
+          checked={checked}
+          onChange={() => onToggle(l.id)}
+          aria-label={`Select ${l.name}`}
+          className="h-4 w-4 cursor-pointer accent-rail"
+        />
+      </td>
+      <td className="px-3 py-3">
+        <div className="flex flex-col gap-0.5">
+          <a
+            href="#/lead"
+            onClick={(e) => {
+              e.preventDefault()
+              onOpen(l.id)
+            }}
+            className="inline-flex items-center gap-1.5 font-semibold text-ink no-underline"
+          >
+            <SourceLogo source={l.source} />
+            {l.name}
+          </a>
+          {l.metaName && l.metaName !== l.name ? (
+            <span className="text-xs text-ink-soft">Meta: {l.metaName}</span>
+          ) : null}
+          <span className="text-xs text-ink-mute">{l.phone}</span>
+          <AiBadge s={score} />
+        </div>
+      </td>
+      <td className="px-3 py-3">
+        <span className="inline-block rounded-md bg-chip px-2 py-1 text-xs text-ink-soft">
+          {l.source}
+        </span>
+      </td>
+      <td className="px-3 py-3">
+        <div className="flex flex-col gap-0.5">
+          <a
+            href="#/campaigns"
+            onClick={(e) => {
+              e.preventDefault()
+              onCampaigns()
+            }}
+            className="font-medium text-plum no-underline"
+          >
+            {l.campaign}
+          </a>
+          <span className="text-xs text-plum/70">{l.adset}</span>
+        </div>
+      </td>
+      <td className="px-3 py-3 text-ink-soft">{l.collection}</td>
+      <td className="px-3 py-3">
+        <span
+          className="inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold"
+          style={{
+            background: `${STAGE_COLOR[l.stage]}1A`,
+            color: STAGE_COLOR[l.stage],
+          }}
+        >
+          {l.stage}
+        </span>
+      </td>
+      <td className="px-3 py-3">
+        <Pill tone={TEMP_PILL[l.status]}>{l.status}</Pill>
+      </td>
+      <td
+        className={`px-3 py-3 ${l.rep === 'Unassigned' ? 'font-semibold text-bad' : ''}`}
+      >
+        {l.rep === 'Unassigned' ? (
+          'Unassigned'
+        ) : (
+          <span className="flex items-center gap-2 whitespace-nowrap">
+            <Avatar initials={initials} bg={bg} />
+            {l.rep}
+          </span>
+        )}
+      </td>
+      <td className="px-3 py-3 whitespace-nowrap text-ink-soft">{l.received}</td>
+      <td
+        className={`px-5 py-3 ${l.late ? 'font-semibold text-bad' : 'text-ink'}`}
+      >
+        {l.next}
+      </td>
+    </tr>
+  )
+})
+
+const KanbanCard = memo(function KanbanCard({
+  k,
+  score,
+  onOpen,
+  onDragEnd,
+}: {
+  k: Lead
+  score?: (typeof SCORES)[string]
+  onOpen: (id: string) => void
+  onDragEnd: () => void
+}) {
+  const [initials, bg] = avatar(k.rep)
+  return (
+    <article
+      draggable
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/plain', k.id)
+        e.dataTransfer.effectAllowed = 'move'
+      }}
+      onDragEnd={onDragEnd}
+      className="flex min-w-0 cursor-grab flex-col gap-2 rounded-xl border border-[#E2DCD8] bg-surface p-3 active:cursor-grabbing"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <a
+          href="#/lead"
+          draggable={false}
+          onClick={(e) => {
+            e.preventDefault()
+            onOpen(k.id)
+          }}
+          title={k.name}
+          className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-ink no-underline"
+        >
+          <SourceLogo source={k.source} />
+          <span className="truncate">{k.name}</span>
+        </a>
+        <Pill tone={TEMP_PILL[k.status]}>{k.status}</Pill>
+      </div>
+      <span className="text-xs break-words text-ink-mute">
+        {k.collection} · {k.source}
+      </span>
+      <AiBadge s={score} />
+      <span className={`text-xs ${k.late ? 'font-semibold text-bad' : 'text-ink'}`}>
+        {k.next}
+      </span>
+      <div className="flex items-center gap-2 border-t border-line-soft pt-2">
+        <Avatar initials={initials} bg={bg} />
+        <span className="min-w-0 truncate text-xs text-[#3F3A36]">{k.rep}</span>
+        <span className="ml-auto shrink-0 text-xs text-ink-mute">{k.received}</span>
+      </div>
+    </article>
+  )
+})
+
 export function LeadsList({
   go,
   moved,
@@ -279,17 +394,43 @@ export function LeadsList({
   const io = useLeadIO(go, bar, moved)
   const checking = scoreBusy()
   const [picked, setPicked] = useState<Record<string, true>>({})
+  const [page, setPage] = useState(1)
 
-  const shown = rows.map((l) => l.id)
-  const pickedHere = shown.filter((id) => picked[id])
-  const allOn = shown.length > 0 && pickedHere.length === shown.length
+  const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
+  const safePage = Math.min(page, totalPages)
+  const start = (safePage - 1) * PAGE_SIZE
+  const pageRows = useMemo(() => rows.slice(start, start + PAGE_SIZE), [rows, start])
+
+  const shown = pageRows.map((l) => l.id)
+  const pickedHere = rows.filter((l) => picked[l.id]).map((l) => l.id)
+  const allOn = shown.length > 0 && shown.every((id) => picked[id])
   const toggleAll = () =>
-    setPicked(allOn ? {} : Object.fromEntries(shown.map((id) => [id, true as const])))
-  const toggle = (id: string) =>
     setPicked((p) => {
-      const { [id]: had, ...rest } = p
-      return had ? rest : { ...rest, [id]: true }
+      if (allOn) {
+        const next = { ...p }
+        for (const id of shown) delete next[id]
+        return next
+      }
+      const next = { ...p }
+      for (const id of shown) next[id] = true
+      return next
     })
+  const toggle = useCallback(
+    (id: string) =>
+      setPicked((p) => {
+        const { [id]: had, ...rest } = p
+        return had ? rest : { ...rest, [id]: true }
+      }),
+    [],
+  )
+  const openLead = useCallback(
+    (id: string) => {
+      OPEN_LEAD.id = id
+      go('lead')
+    },
+    [go],
+  )
+  const openCampaigns = useCallback(() => go('campaigns'), [go])
 
   return (
     <>
@@ -365,96 +506,17 @@ export function LeadsList({
               </tr>
             </thead>
             <tbody>
-              {rows.map((l) => {
-                const [initials, bg] = avatar(l.rep)
-                return (
-                  <tr key={l.id} className="border-t border-line-soft align-top">
-                    <td className="px-5 py-3">
-                      <input
-                        type="checkbox"
-                        checked={!!picked[l.id]}
-                        onChange={() => toggle(l.id)}
-                        aria-label={`Select ${l.name}`}
-                        className="h-4 w-4 cursor-pointer accent-rail"
-                      />
-                    </td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-col gap-0.5">
-                        <a
-                          href="#/lead"
-                          onClick={(e) => {
-                            e.preventDefault()
-                            OPEN_LEAD.id = l.id
-                            go('lead')
-                          }}
-                          className="inline-flex items-center gap-1.5 font-semibold text-ink no-underline"
-                        >
-                          <SourceLogo source={l.source} />
-                          {l.name}
-                        </a>
-                        {l.metaName && l.metaName !== l.name ? (
-                          <span className="text-xs text-ink-soft">Meta: {l.metaName}</span>
-                        ) : null}
-                        <span className="text-xs text-ink-mute">{l.phone}</span>
-                        <AiBadge s={SCORES[l.id]} />
-                      </div>
-                    </td>
-                    <td className="px-3 py-3">
-                      <span className="inline-block rounded-md bg-chip px-2 py-1 text-xs text-ink-soft">
-                        {l.source}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3">
-                      <div className="flex flex-col gap-0.5">
-                        <a
-                          href="#/campaigns"
-                          onClick={(e) => {
-                            e.preventDefault()
-                            go('campaigns')
-                          }}
-                          className="font-medium text-plum no-underline"
-                        >
-                          {l.campaign}
-                        </a>
-                        <span className="text-xs text-plum/70">{l.adset}</span>
-                      </div>
-                    </td>
-                    <td className="px-3 py-3 text-ink-soft">{l.collection}</td>
-                    <td className="px-3 py-3">
-                      <span
-                        className="inline-block whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold"
-                        style={{
-                          background: `${STAGE_COLOR[l.stage]}1A`,
-                          color: STAGE_COLOR[l.stage],
-                        }}
-                      >
-                        {l.stage}
-                      </span>
-                    </td>
-                    <td className="px-3 py-3">
-                      <Pill tone={TEMP_PILL[l.status]}>{l.status}</Pill>
-                    </td>
-                    <td
-                      className={`px-3 py-3 ${l.rep === 'Unassigned' ? 'font-semibold text-bad' : ''}`}
-                    >
-                      {l.rep === 'Unassigned' ? (
-                        'Unassigned'
-                      ) : (
-                        <span className="flex items-center gap-2 whitespace-nowrap">
-                          <Avatar initials={initials} bg={bg} />
-                          {l.rep}
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-3 py-3 whitespace-nowrap text-ink-soft">{l.received}</td>
-                    <td
-                      className={`px-5 py-3 ${l.late ? 'font-semibold text-bad' : 'text-ink'}`}
-                    >
-                      {l.next}
-                    </td>
-                  </tr>
-                )
-              })}
+              {pageRows.map((l) => (
+                <LeadRow
+                  key={l.id}
+                  l={l}
+                  score={SCORES[l.id]}
+                  checked={!!picked[l.id]}
+                  onToggle={toggle}
+                  onOpen={openLead}
+                  onCampaigns={openCampaigns}
+                />
+              ))}
             </tbody>
           </table>
         </div>
@@ -462,6 +524,39 @@ export function LeadsList({
           <p className="m-0 px-5 py-8 text-center text-sm text-ink-mute">
             No leads match these filters.
           </p>
+        ) : totalPages > 1 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft px-5 py-3 text-[13px] text-ink-mute">
+            <span>
+              Showing {start + 1}–{Math.min(start + PAGE_SIZE, rows.length)} of {rows.length}
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => {
+                  setPage(safePage - 1)
+                  window.scrollTo({ top: 0 })
+                }}
+                className="min-h-9 cursor-pointer rounded-lg border border-[#DCD5D1] bg-surface px-3 text-[13px] font-semibold text-ink-soft disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Previous
+              </button>
+              <span className="px-1 font-medium text-ink">
+                Page {safePage} of {totalPages}
+              </span>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => {
+                  setPage(safePage + 1)
+                  window.scrollTo({ top: 0 })
+                }}
+                className="min-h-9 cursor-pointer rounded-lg border border-[#DCD5D1] bg-surface px-3 text-[13px] font-semibold text-ink-soft disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                Next
+              </button>
+            </div>
+          </div>
         ) : null}
       </Card>
     </>
@@ -478,10 +573,26 @@ export function LeadsKanban({
   setMoved: (f: (p: Record<string, Stage>) => Record<string, Stage>) => void
 }) {
   const [over, setOver] = useState<Stage | null>(null)
+  const [limits, setLimits] = useState<Record<string, number>>({})
   useScores()
   const bar = useFilters(moved)
   const { rows } = bar
   const io = useLeadIO(go, bar, moved)
+
+  const byStage = useMemo(() => {
+    const map = Object.fromEntries(STAGES.map((s) => [s, [] as Lead[]])) as Record<Stage, Lead[]>
+    for (const l of rows) map[l.stage].push(l)
+    return map
+  }, [rows])
+
+  const openLead = useCallback(
+    (id: string) => {
+      OPEN_LEAD.id = id
+      go('lead')
+    },
+    [go],
+  )
+  const clearOver = useCallback(() => setOver(null), [])
 
   const drop = (stage: Stage) => (e: React.DragEvent) => {
     e.preventDefault()
@@ -506,7 +617,10 @@ export function LeadsKanban({
       <div className="overflow-x-auto pb-2">
         <div className="flex min-w-max items-start gap-3">
           {STAGES.map((stage) => {
-            const cards = rows.filter((l) => l.stage === stage)
+            const cards = byStage[stage]
+            const limit = limits[stage] ?? KANBAN_BATCH
+            const visible = cards.slice(0, limit)
+            const remaining = cards.length - visible.length
             return (
               <section
                 key={stage}
@@ -520,7 +634,7 @@ export function LeadsKanban({
                   if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null)
                 }}
                 onDrop={drop(stage)}
-                className={`box-border flex flex-[0_0_250px] flex-col gap-2.5 rounded-[14px] bg-well p-3 ${
+                className={`box-border flex w-[264px] shrink-0 flex-col gap-2.5 rounded-[14px] bg-well p-3 ${
                   over === stage ? 'outline-2 outline-dashed outline-rail' : ''
                 }`}
               >
@@ -536,50 +650,27 @@ export function LeadsKanban({
                   </span>
                 </div>
 
-                {cards.map((k) => {
-                  const [initials, bg] = avatar(k.rep)
-                  return (
-                    <article
-                      key={k.id}
-                      draggable
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData('text/plain', k.id)
-                        e.dataTransfer.effectAllowed = 'move'
-                      }}
-                      onDragEnd={() => setOver(null)}
-                      className="flex cursor-grab flex-col gap-2 rounded-xl border border-[#E2DCD8] bg-surface p-3 active:cursor-grabbing"
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <a
-                          href="#/lead"
-                          draggable={false}
-                          onClick={(e) => {
-                            e.preventDefault()
-                            OPEN_LEAD.id = k.id
-                            go('lead')
-                          }}
-                          className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink no-underline"
-                        >
-                          <SourceLogo source={k.source} />
-                          {k.name}
-                        </a>
-                        <Pill tone={TEMP_PILL[k.status]}>{k.status}</Pill>
-                      </div>
-                      <span className="text-xs text-ink-mute">
-                        {k.collection} · {k.source}
-                      </span>
-                      <AiBadge s={SCORES[k.id]} />
-                      <span className={`text-xs ${k.late ? 'font-semibold text-bad' : 'text-ink'}`}>
-                        {k.next}
-                      </span>
-                      <div className="flex items-center gap-2 border-t border-line-soft pt-2">
-                        <Avatar initials={initials} bg={bg} />
-                        <span className="text-xs text-[#3F3A36]">{k.rep}</span>
-                        <span className="ml-auto text-xs text-ink-mute">{k.received}</span>
-                      </div>
-                    </article>
-                  )
-                })}
+                {visible.map((k) => (
+                  <KanbanCard
+                    key={k.id}
+                    k={k}
+                    score={SCORES[k.id]}
+                    onOpen={openLead}
+                    onDragEnd={clearOver}
+                  />
+                ))}
+
+                {remaining > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLimits((p) => ({ ...p, [stage]: (p[stage] ?? KANBAN_BATCH) + KANBAN_BATCH }))
+                    }
+                    className="min-h-9 cursor-pointer rounded-xl border border-[#DCD5D1] bg-surface px-3 text-xs font-semibold text-ink-soft hover:bg-[#FAF8F7]"
+                  >
+                    Show {Math.min(KANBAN_BATCH, remaining)} more ({remaining} left)
+                  </button>
+                ) : null}
               </section>
             )
           })}

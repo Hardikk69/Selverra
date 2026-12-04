@@ -237,13 +237,31 @@ export function Avatar({ initials, bg }: { initials: string; bg: string }) {
   )
 }
 
-export function Toast({ text, onDismiss }: { text: string; onDismiss: () => void }) {
+export function Toast({
+  text,
+  onDismiss,
+  action,
+}: {
+  text: string
+  onDismiss: () => void
+  /** An optional button before Dismiss, such as Undo. */
+  action?: { label: string; run: () => void }
+}) {
   return (
     <div
       role="status"
       className="fixed bottom-6 left-1/2 z-20 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-ink px-4 py-3 text-sm text-white shadow-lg"
     >
       {text}
+      {action ? (
+        <button
+          type="button"
+          onClick={action.run}
+          className="min-h-8 cursor-pointer rounded-md border-0 bg-white/15 px-2.5 text-[13px] font-semibold text-white"
+        >
+          {action.label}
+        </button>
+      ) : null}
       <button
         type="button"
         onClick={onDismiss}

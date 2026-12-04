@@ -1,12 +1,11 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import type { Route } from '../components/Shell'
-import { Avatar, Card, PageHead, Select } from '../components/ui'
-import { TASKS } from '../data/store'
-import { LEADS } from '../data/store'
-import { SALESPEOPLE } from '../data/store'
-import { TASK_CHIP, avatar, type Task } from '../data/types'
+import { IconPlus } from '../components/icons'
+import { Avatar, Card, PageHead, Select, Toast } from '../components/ui'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, dayIso, saveTasks, taskWhen } from '../data/store'
+import { TASK_CHIP, avatar, type Task, type TaskType } from '../data/types'
 
-type Tab = 'overdue' | 'today' | 'upcoming' | 'done'
+const TYPES: TaskType[] = ['Call', 'Message', 'Site visit', 'Future contact', 'Other']
 
 /** The automations the CRM runs on its own, grouped by when they fire.
  *  Toggles are local-only for now. */
@@ -40,308 +39,352 @@ const AUTO_GROUPS: { group: string; rules: { title: string; sub: string }[] }[] 
 
 const AUTO_RULES = AUTO_GROUPS.flatMap((g) => g.rules)
 
+/** The next round hour from now, as HH:MM: a sensible default due time. */
+const nextHour = () => `${String(Math.min(new Date().getHours() + 1, 23)).padStart(2, '0')}:00`
+
+const BLANK = () => ({ title: '', type: 'Call' as TaskType, lead: '', date: dayIso(), at: nextHour(), rep: '', urgent: false })
+
+/** Sort key: date, then time. Tasks without a date (from automations) sort by their bucket. */
+const sortKey = (t: Task) =>
+  (t.date ?? (t.due === 'overdue' ? '0000' : t.due === 'today' ? dayIso() : '9999')) + (t.at ?? t.time)
+
+const dayLabel = (iso: string) => {
+  if (iso === dayIso(1)) return 'Tomorrow'
+  return new Date(iso + 'T00:00').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })
+}
+
 export default function Tasks({ go }: { go: (r: Route) => void }) {
+  const [list, setList] = useState<Task[]>(() => [...TASKS])
   const [whose, setWhose] = useState('Everyone')
-  const [tab, setTab] = useState<Tab>('today')
-  const [done, setDone] = useState<Record<string, boolean>>(
-    Object.fromEntries(TASKS.filter((t) => t.done).map((t) => [t.id, true])),
-  )
-  const [auto, setAuto] = useState<Record<string, boolean>>(
+  const [form, setForm] = useState(BLANK)
+  const [toast, setToast] = useState<{ text: string; undo?: Task[] } | null>(null)
+  const [auto, setAuto] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(AUTO_RULES.map((r) => [r.title, true])),
   )
-  const [form, setForm] = useState({
-    lead: '',
-    type: 'Call',
-    date: new Date().toLocaleDateString('en-CA'),
-    time: '16:00',
-    rep: SALESPEOPLE[0] ?? '',
-    priority: 'Normal',
-    note: '',
-  })
 
-  const mine = TASKS.filter((t) => whose === 'Everyone' || t.rep === whose)
-  const inTab = (t: Task, k: Tab) => (k === 'done' ? done[t.id] : t.due === k && !done[t.id])
-  const counts = {
-    overdue: mine.filter((t) => inTab(t, 'overdue')).length,
-    today: mine.filter((t) => inTab(t, 'today')).length,
-    upcoming: mine.filter((t) => inTab(t, 'upcoming')).length,
-    done: mine.filter((t) => inTab(t, 'done')).length,
+  const commit = (next: Task[], text?: string) => {
+    const before = list
+    saveTasks(next)
+    setList(next)
+    if (text) setToast({ text, undo: before })
   }
-  const rows = mine.filter((t) => inTab(t, tab))
-  const on = Object.values(auto).filter(Boolean).length
 
-  const field = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
-  const labelCls = 'flex flex-col gap-1 text-xs font-medium text-ink-mute'
+  const add = (e: FormEvent) => {
+    e.preventDefault()
+    const lead = form.lead.trim()
+    const title = form.title.trim() || (lead ? `${form.type} ${lead}` : '')
+    if (!title) return
+    const t: Task = {
+      id: `t${Date.now()}`,
+      type: form.type,
+      title,
+      lead,
+      context: '',
+      rep: form.rep.trim() || 'Unassigned',
+      done: false,
+      date: form.date,
+      at: form.at,
+      urgent: form.urgent,
+      ...taskWhen(form.date, form.at),
+    }
+    commit([...list, t])
+    setForm({ ...BLANK(), type: form.type, rep: form.rep })
+    setToast({ text: `Added for ${form.date === dayIso() ? 'today' : dayLabel(form.date)} at ${form.at}.` })
+  }
+
+  const update = (id: string, patch: Partial<Task>, text?: string) =>
+    commit(list.map((t) => (t.id === id ? { ...t, ...patch } : t)), text)
+  const toggle = (t: Task) => update(t.id, { done: !t.done }, t.done ? undefined : `Done: ${t.title}`)
+  const snooze = (t: Task) => {
+    const date = dayIso(1)
+    const at = t.at ?? '10:00'
+    update(t.id, { date, at, ...taskWhen(date, at) }, `Moved to tomorrow ${at}.`)
+  }
+  const remove = (t: Task) => commit(list.filter((x) => x.id !== t.id), `Deleted: ${t.title}`)
+
+  const openLead = (name: string) => {
+    const l = LEADS.find((x) => x.name === name)
+    if (!l) return
+    OPEN_LEAD.id = l.id
+    go('lead')
+  }
+
+  const mine = list.filter((t) => whose === 'Everyone' || t.rep === whose).sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
+  const open = mine.filter((t) => !t.done)
+  const overdue = open.filter((t) => t.due === 'overdue')
+  const today = open.filter((t) => t.due === 'today')
+  const later = open.filter((t) => t.due === 'upcoming')
+  const done = mine.filter((t) => t.done)
+  // Upcoming grouped by day, so "Tomorrow" and each later date get their own heading.
+  const laterByDay = later.reduce<Record<string, Task[]>>((m, t) => {
+    const k = t.date ? dayLabel(t.date) : 'Later'
+    ;(m[k] ??= []).push(t)
+    return m
+  }, {})
+  const people = [...new Set([...SALESPEOPLE, ...list.map((t) => t.rep)])].filter((r) => r && r !== 'Unassigned')
+  const autoOn = Object.values(auto).filter(Boolean).length
+
+  const ctl = 'min-h-9 rounded-lg border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
+  const chip = (on: boolean) =>
+    `min-h-9 cursor-pointer rounded-lg border px-3 text-[13px] font-medium ${
+      on ? 'border-ink bg-ink text-white' : 'border-[#DCD5D1] bg-surface text-ink-soft'
+    }`
+
+  const row = (t: Task) => {
+    const [initials, bg] = avatar(t.rep)
+    const late = t.due === 'overdue' && !t.done
+    return (
+      <li key={t.id} className="group flex items-center gap-3 border-t border-line-soft px-4 py-3 first:border-t-0 hover:bg-[#FBF9F8]">
+        <button
+          type="button"
+          onClick={() => toggle(t)}
+          aria-label={t.done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`}
+          aria-pressed={t.done}
+          className={`flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-full border-2 p-0 transition-colors ${
+            t.done ? 'border-plum bg-plum text-white' : 'border-[#CFC6C2] bg-surface text-transparent hover:border-plum hover:text-plum'
+          }`}
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className={`flex items-center gap-2 text-sm font-semibold ${t.done ? 'text-ink-mute line-through' : 'text-ink'}`}>
+            {t.urgent && !t.done ? <span title="High priority" className="h-2 w-2 shrink-0 rounded-full bg-bad" /> : null}
+            <span className="truncate">{t.title}</span>
+          </span>
+          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-ink-soft">
+            <span className={`rounded-md px-1.5 py-px text-[11px] font-semibold ${TASK_CHIP[t.type]}`}>{t.type}</span>
+            {t.lead ? (
+              LEADS.some((l) => l.name === t.lead) ? (
+                <button type="button" onClick={() => openLead(t.lead)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-plum underline">
+                  {t.lead}
+                </button>
+              ) : (
+                <span>{t.lead}</span>
+              )
+            ) : null}
+            {t.context ? <span className="truncate">{t.context}</span> : null}
+          </span>
+        </div>
+
+        {/* Shown on hover or keyboard focus, so the list stays calm. */}
+        {!t.done ? (
+          <div className="flex items-center gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100">
+            <button type="button" onClick={() => snooze(t)} className="min-h-8 cursor-pointer rounded-md border border-line bg-surface px-2 text-xs font-medium text-ink-soft hover:text-ink">
+              Tomorrow
+            </button>
+          </div>
+        ) : null}
+        <button
+          type="button"
+          onClick={() => remove(t)}
+          aria-label={`Delete: ${t.title}`}
+          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-lg text-ink-mute opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:text-bad"
+        >
+          ×
+        </button>
+
+        <span className="flex w-[118px] shrink-0 items-center justify-end gap-2 text-xs text-ink-soft">
+          <span className={`font-semibold tabular-nums ${late ? 'text-bad' : 'text-ink'}`}>
+            {late && t.date ? dayLabel(t.date).split(',')[0] + ' ' : ''}
+            {t.at ?? t.time}
+          </span>
+          {t.rep !== 'Unassigned' ? (
+            <span title={t.rep}>
+              <Avatar initials={initials} bg={bg} />
+            </span>
+          ) : null}
+        </span>
+      </li>
+    )
+  }
+
+  const section = (title: string, items: Task[], tone = 'text-ink') =>
+    items.length ? (
+      <section key={title} className="flex flex-col gap-2">
+        <h2 className={`m-0 flex items-center gap-2 text-[13px] font-semibold ${tone}`}>
+          {title}
+          <span className="rounded-full bg-chip px-1.5 text-[11px] text-ink-mute">{items.length}</span>
+        </h2>
+        <Card className="p-0!">
+          <ul className="m-0 list-none p-0">{items.map(row)}</ul>
+        </Card>
+      </section>
+    ) : null
 
   return (
     <>
-      <PageHead title="Tasks" sub="Work assigned by managers and follow-ups the CRM creates on its own">
-        <Select
-          label="Whose tasks"
-          value={whose}
-          options={['Everyone', ...SALESPEOPLE]}
-          onChange={setWhose}
-        />
+      <PageHead
+        title="Tasks"
+        sub={
+          open.length
+            ? `${today.length} due today${overdue.length ? ` · ${overdue.length} overdue` : ''}${later.length ? ` · ${later.length} coming up` : ''}`
+            : 'Nothing waiting. Add a task below.'
+        }
+      >
+        {people.length ? <Select label="Whose tasks" value={whose} options={['Everyone', ...people]} onChange={setWhose} /> : null}
       </PageHead>
 
-      <div className="grid gap-5 lg:grid-cols-[1fr_320px] lg:items-start">
-        <div className="flex flex-col gap-4">
-          <div role="group" aria-label="Which tasks" className="flex flex-wrap gap-2">
-            {(
-              [
-                ['overdue', 'Overdue'],
-                ['today', 'Today'],
-                ['upcoming', 'Upcoming'],
-                ['done', 'Done'],
-              ] as [Tab, string][]
-            ).map(([id, label]) => {
-              const on = id === tab
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => setTab(id)}
-                  className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border px-3.5 text-[13px] ${
-                    on
-                      ? 'border-ink bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                      : 'border-line bg-transparent font-medium text-ink-soft'
-                  }`}
-                >
-                  {label}
-                  <span
-                    className={`rounded-full px-1.5 text-[11px] font-semibold ${
-                      id === 'overdue' && counts.overdue ? 'bg-[#FDE8E6] text-[#9A2A1C]' : 'bg-chip text-ink-mute'
-                    }`}
-                  >
-                    {counts[id]}
-                  </span>
-                </button>
-              )
-            })}
-          </div>
-
-          <Card className="flex flex-col p-0">
-            {rows.length === 0 ? (
-              <p className="m-0 py-10 text-center text-sm text-ink-mute">Nothing here.</p>
-            ) : (
-              rows.map((t, i) => {
-                const isDone = !!done[t.id]
-                const [initials, bg] = avatar(t.rep)
-                return (
-                  <div
-                    key={t.id}
-                    className={`grid grid-cols-[18px_minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1 px-4 py-3.5 ${
-                      i ? 'border-t border-line-soft' : ''
-                    }`}
-                  >
-                    {/* Row 1: checkbox, chip + title, due time — one shared 20px line box. */}
-                    <label className="flex h-5 cursor-pointer items-center justify-center">
-                      <span className="sr-only">Mark done: {t.title}</span>
-                      <input
-                        type="checkbox"
-                        checked={isDone}
-                        onChange={() => setDone((d) => ({ ...d, [t.id]: !isDone }))}
-                        className="h-[18px] w-[18px] cursor-pointer accent-plum"
-                      />
-                    </label>
-                    <span className="flex h-5 min-w-0 items-center gap-2">
-                      <span
-                        className={`whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] leading-4 font-semibold ${TASK_CHIP[t.type]}`}
-                      >
-                        {t.type}
-                      </span>
-                      <span
-                        className={`truncate text-sm font-semibold ${
-                          isDone ? 'text-ink-mute line-through' : 'text-ink'
-                        }`}
-                      >
-                        {t.title}
-                      </span>
-                    </span>
-                    <span
-                      className={`flex h-5 items-center text-[13px] font-semibold whitespace-nowrap ${
-                        t.due === 'overdue' ? 'text-bad' : 'text-ink'
-                      }`}
-                    >
-                      {t.due === 'upcoming' ? t.time : `Today ${t.time}`}
-                    </span>
-
-                    {/* Row 2: context under the title, rep under the time. */}
-                    <span className="col-start-2 flex h-5 min-w-0 items-center truncate text-xs text-ink-soft">
-                      <a
-                        href="#/lead"
-                        onClick={(e) => {
-                          e.preventDefault()
-                          go('lead')
-                        }}
-                        className="font-medium text-plum underline"
-                      >
-                        {t.lead}
-                      </a>
-                      <span className="truncate">
-                        {' '}
-                        · {t.context} · {t.type === 'Other' ? 'Assigned by a manager' : 'Automatic'}
-                      </span>
-                    </span>
-                    <span className="flex h-5 items-center gap-1.5 justify-self-end text-xs whitespace-nowrap text-ink-soft">
-                      <Avatar initials={initials} bg={bg} />
-                      {t.rep}
-                    </span>
-                  </div>
-                )
-              })
-            )}
-          </Card>
-        </div>
-
-        <div className="flex flex-col gap-5">
-          {/* Tab row is min-h-10 above a gap-4; this column's gap is 5 (20px),
-              so the spacer is 40 + 16 − 20 = 36px. */}
-          <div aria-hidden="true" className="hidden h-9 lg:block" />
-          <Card className="flex flex-col gap-3">
-            <div>
-              <h2 className="m-0 text-base font-semibold">Assign a task</h2>
-              <p className="mt-1 mb-0 text-xs text-ink-mute">
-                Managers and the owner can give work to anyone below them.
-              </p>
-            </div>
-            <label className={labelCls}>
-              Lead
-              <input
-                list="task-leads"
-                value={form.lead}
-                onChange={(e) => setForm({ ...form, lead: e.target.value })}
-                placeholder="Search a lead (optional)"
-                className={field}
-              />
-              <datalist id="task-leads">
-                {LEADS.map((l) => (
-                  <option key={l.id} value={l.name} />
-                ))}
-              </datalist>
-            </label>
-            <Select
-              wide
-              label="Task"
-              value={form.type}
-              options={['Call', 'Message', 'Site visit', 'Future contact', 'Other']}
-              onChange={(v) => setForm({ ...form, type: v })}
+      {/* Quick add: type a title and press Enter. Everything else has a sensible default. */}
+      <Card className="p-0!">
+        <form onSubmit={add} className="flex flex-col">
+          <div className="flex items-center gap-3 px-4 py-3">
+            <span className="text-ink-mute"><IconPlus /></span>
+            <input
+              value={form.title}
+              onChange={(e) => setForm({ ...form, title: e.target.value })}
+              aria-label="Task"
+              placeholder={form.lead ? `${form.type} ${form.lead}` : 'Add a task, e.g. Call back about pricing'}
+              className="min-h-10 min-w-0 flex-1 border-0 bg-transparent text-[15px] text-ink outline-none placeholder:text-ink-mute"
             />
-            <div className="grid grid-cols-2 gap-3">
-              <label className={labelCls}>
-                Due date
-                <input
-                  type="date"
-                  value={form.date}
-                  onChange={(e) => setForm({ ...form, date: e.target.value })}
-                  className={field}
-                />
-              </label>
-              <label className={labelCls}>
-                Time
-                <input
-                  type="time"
-                  value={form.time}
-                  onChange={(e) => setForm({ ...form, time: e.target.value })}
-                  className={field}
-                />
-              </label>
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <Select
-                wide
-                label="Assign to"
-                value={form.rep}
-                options={SALESPEOPLE}
-                onChange={(v) => setForm({ ...form, rep: v })}
-              />
-              <Select
-                wide
-                label="Priority"
-                value={form.priority}
-                options={['Normal', 'High', 'Low']}
-                onChange={(v) => setForm({ ...form, priority: v })}
-              />
-            </div>
-            <label className={labelCls}>
-              Note
-              <textarea
-                rows={3}
-                value={form.note}
-                onChange={(e) => setForm({ ...form, note: e.target.value })}
-                placeholder="What should they do?"
-                className="w-full rounded-[10px] border border-[#DCD5D1] bg-surface p-2.5 text-[13px] text-ink"
-              />
-            </label>
             <button
-              type="button"
-              className="min-h-11 cursor-pointer rounded-[10px] border-0 bg-ink text-sm font-semibold text-white"
+              type="submit"
+              disabled={!form.title.trim() && !form.lead.trim()}
+              className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-ink px-5 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-35"
             >
-              Assign task
+              Add task
             </button>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 border-t border-line-soft bg-[#FBF9F8] px-4 py-2.5">
+            <select aria-label="Type" value={form.type} onChange={(e) => setForm({ ...form, type: e.target.value as TaskType })} className={ctl}>
+              {TYPES.map((t) => (
+                <option key={t}>{t}</option>
+              ))}
+            </select>
+            <input
+              list="task-leads"
+              aria-label="Lead"
+              value={form.lead}
+              onChange={(e) => setForm({ ...form, lead: e.target.value })}
+              placeholder="Lead (optional)"
+              className={`${ctl} w-[180px]`}
+            />
+            <datalist id="task-leads">
+              {LEADS.map((l) => (
+                <option key={l.id} value={l.name} />
+              ))}
+            </datalist>
+            <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
+            <button type="button" className={chip(form.date === dayIso())} onClick={() => setForm({ ...form, date: dayIso() })}>
+              Today
+            </button>
+            <button type="button" className={chip(form.date === dayIso(1))} onClick={() => setForm({ ...form, date: dayIso(1) })}>
+              Tomorrow
+            </button>
+            <input type="date" aria-label="Due date" value={form.date} min={dayIso()} onChange={(e) => setForm({ ...form, date: e.target.value || dayIso() })} className={ctl} />
+            <input type="time" aria-label="Time" value={form.at} onChange={(e) => setForm({ ...form, at: e.target.value || '10:00' })} className={ctl} />
+            <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
+            <input
+              list="task-people"
+              aria-label="Assign to"
+              value={form.rep}
+              onChange={(e) => setForm({ ...form, rep: e.target.value })}
+              placeholder="Assign to"
+              className={`${ctl} w-[140px]`}
+            />
+            <datalist id="task-people">
+              {people.map((p) => (
+                <option key={p} value={p} />
+              ))}
+            </datalist>
+            <label className="flex min-h-9 cursor-pointer items-center gap-2 px-1 text-[13px] text-ink-soft">
+              <input type="checkbox" checked={form.urgent} onChange={(e) => setForm({ ...form, urgent: e.target.checked })} className="h-4 w-4 accent-bad" />
+              High priority
+            </label>
+          </div>
+        </form>
+      </Card>
+
+      {open.length === 0 ? (
+        <Card className="flex flex-col items-center gap-1.5 py-12 text-center">
+          <p className="m-0 text-base font-semibold text-ink">{done.length ? 'All done. Nice work.' : 'No tasks yet'}</p>
+          <p className="m-0 max-w-[420px] text-sm text-ink-mute">
+            Type a task above and press Enter. Follow-ups the CRM makes on its own will show up here too.
+          </p>
+        </Card>
+      ) : (
+        <>
+          {section('Overdue', overdue, 'text-bad')}
+          {section('Today', today)}
+          {Object.entries(laterByDay).map(([day, items]) => section(day, items, 'text-ink-soft'))}
+        </>
+      )}
+
+      {done.length ? (
+        <details className="group">
+          <summary className="cursor-pointer list-none text-[13px] font-semibold text-ink-soft select-none">
+            <span className="group-open:hidden">Show {done.length} done</span>
+            <span className="hidden group-open:inline">Hide done</span>
+          </summary>
+          <Card className="mt-2 p-0!">
+            <ul className="m-0 list-none p-0">{done.map(row)}</ul>
           </Card>
+        </details>
+      ) : null}
 
-          <Card className="flex flex-col gap-3 p-0">
-            <div className="flex items-start justify-between gap-3 px-5 pt-5">
-              <div>
-                <h2 className="m-0 text-base font-semibold">Automatic tasks</h2>
-                <p className="mt-1 mb-0 text-xs text-ink-mute">
-                  Follow-ups the CRM creates without anyone asking.
-                </p>
-              </div>
-              <span className="shrink-0 rounded-full bg-chip px-2 py-1 text-[11px] font-semibold tabular-nums text-ink-mute">
-                {on} / {AUTO_RULES.length}
-              </span>
-            </div>
-
-            {AUTO_GROUPS.map((g) => (
-              <section key={g.group} className="flex flex-col">
-                <h3 className="m-0 border-y border-line-soft bg-[#FBF9F8] px-5 py-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase">
-                  {g.group}
-                </h3>
-                {g.rules.map((r, i) => {
-                  const isOn = !!auto[r.title]
-                  return (
-                    <label
-                      key={r.title}
-                      className={`flex cursor-pointer items-center gap-3 px-5 py-3 transition-colors hover:bg-[#FBF9F8] ${
-                        i ? 'border-t border-line-soft' : ''
+      {/* Automations are set once and rarely touched, so they stay folded away. */}
+      <details className="group rounded-[14px] border border-line bg-surface">
+        <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 select-none">
+          <span>
+            <span className="block text-sm font-semibold text-ink">Automatic follow-ups</span>
+            <span className="block text-xs text-ink-mute">Tasks the CRM creates on its own · {autoOn} of {AUTO_RULES.length} on</span>
+          </span>
+          <span aria-hidden="true" className="text-ink-mute transition-transform group-open:rotate-180">▾</span>
+        </summary>
+        <div className="grid gap-x-8 border-t border-line-soft px-5 py-2 md:grid-cols-2">
+          {AUTO_GROUPS.map((g) => (
+            <section key={g.group} className="flex flex-col py-2">
+              <h3 className="m-0 py-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase">{g.group}</h3>
+              {g.rules.map((r) => {
+                const isOn = !!auto[r.title]
+                return (
+                  <label key={r.title} className="flex cursor-pointer items-center gap-3 py-2">
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className={`text-[13px] font-semibold ${isOn ? 'text-ink' : 'text-ink-mute'}`}>{r.title}</span>
+                      <span className="text-xs text-ink-soft">{r.sub}</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={isOn}
+                      onChange={() => setAuto((a) => ({ ...a, [r.title]: !a[r.title] }))}
+                      className="peer sr-only"
+                    />
+                    <span
+                      aria-hidden="true"
+                      className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-plum/30 ${
+                        isOn ? 'bg-plum' : 'bg-[#D8D2CE]'
                       }`}
                     >
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className={`text-[13px] font-semibold ${isOn ? 'text-ink' : 'text-ink-mute'}`}>
-                          {r.title}
-                        </span>
-                        <span className="text-xs text-ink-soft">{r.sub}</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={isOn}
-                        onChange={() => setAuto((a) => ({ ...a, [r.title]: !a[r.title] }))}
-                        className="peer sr-only"
-                      />
-                      <span
-                        aria-hidden="true"
-                        className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-plum/30 ${
-                          isOn ? 'bg-plum' : 'bg-[#D8D2CE]'
-                        }`}
-                      >
-                        <span
-                          className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${
-                            isOn ? 'translate-x-4' : 'translate-x-0'
-                          }`}
-                        />
-                      </span>
-                    </label>
-                  )
-                })}
-              </section>
-            ))}
-            <div className="h-2" />
-          </Card>
+                      <span className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${isOn ? 'translate-x-4' : 'translate-x-0'}`} />
+                    </span>
+                  </label>
+                )
+              })}
+            </section>
+          ))}
         </div>
-      </div>
+      </details>
+
+      {toast ? (
+        <Toast
+          text={toast.text}
+          onDismiss={() => setToast(null)}
+          action={
+            toast.undo
+              ? {
+                  label: 'Undo',
+                  run: () => {
+                    saveTasks(toast.undo!)
+                    setList(toast.undo!)
+                    setToast(null)
+                  },
+                }
+              : undefined
+          }
+        />
+      ) : null}
     </>
   )
 }

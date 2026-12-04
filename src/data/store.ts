@@ -191,7 +191,15 @@ const DATE_SCOPE: Record<string, Lead['when'][]> = {
   'This month': ['today', 'week', 'month'],
 }
 /** The day a lead arrived, in local time, as YYYY-MM-DD. */
-const localDay = (iso: string) => new Date(iso).toLocaleDateString('en-CA')
+const localDayCache = new Map<string, string>()
+const localDay = (iso: string) => {
+  let d = localDayCache.get(iso)
+  if (!d) {
+    d = new Date(iso).toLocaleDateString('en-CA')
+    localDayCache.set(iso, d)
+  }
+  return d
+}
 
 export function matchesFilters(l: Lead, f: LeadFilters) {
   const scope = DATE_SCOPE[f.date]
@@ -209,4 +217,44 @@ export function matchesFilters(l: Lead, f: LeadFilters) {
     (f.collection === 'All' || l.collection === f.collection) &&
     (!f.ai || (!!SCORES[l.id] && f.ai.split(',').includes(SCORES[l.id].label)))
   )
+}
+
+/** Local YYYY-MM-DD, offset by some days from today. */
+export const dayIso = (plusDays = 0) => {
+  const d = new Date()
+  d.setDate(d.getDate() + plusDays)
+  return d.toLocaleDateString('en-CA')
+}
+
+/** due bucket and display time for a dated task, as the dashboards and Calendar read them. */
+export function taskWhen(date: string, at: string): Pick<Task, 'due' | 'time'> {
+  const today = dayIso()
+  if (date < today) return { due: 'overdue', time: at }
+  if (date === today) return { due: 'today', time: at }
+  const d = new Date(date + 'T00:00')
+  return { due: 'upcoming', time: `${d.toLocaleDateString('en-IN', { weekday: 'short' })} ${d.getDate()} · ${at}` }
+}
+
+/**
+ * Tasks made in the CRM, kept in this browser's localStorage. Buckets are worked out again on
+ * every load, so yesterday's "today" task shows as overdue.
+ * ponytail: one browser only; move to the CRM database once there is one.
+ */
+const TASK_KEY = 'crm.tasks'
+function loadTasks(): Task[] {
+  try {
+    const saved: Task[] = JSON.parse(localStorage.getItem(TASK_KEY) ?? '[]')
+    return saved.map((t) => (t.date && t.at ? { ...t, ...taskWhen(t.date, t.at) } : t))
+  } catch {
+    return []
+  }
+}
+
+// Here, not at TASKS above: loadTasks needs TASK_KEY and dayIso, which are defined just above.
+TASKS.push(...loadTasks())
+
+/** Replace the task list and keep it. */
+export function saveTasks(next: Task[]) {
+  TASKS.splice(0, TASKS.length, ...next)
+  localStorage.setItem(TASK_KEY, JSON.stringify(next))
 }

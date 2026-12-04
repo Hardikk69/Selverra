@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Shell, type Route } from './components/Shell'
 import type { Role, Stage } from './data/types'
 import Calendar from './pages/Calendar'
@@ -43,11 +43,12 @@ export default function App() {
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
 
-  const go = (r: Route) => {
-    window.location.hash = `#/${r}`
+  const go = useCallback((r: Route) => {
+    const hash = `#/${r}`
+    if (window.location.hash !== hash) window.location.hash = hash
     setRoute(r)
     window.scrollTo({ top: 0 })
-  }
+  }, [])
 
   // A salesperson has no campaigns or sync screen; a manager has no sync screen.
   const allowed =
