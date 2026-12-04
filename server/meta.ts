@@ -5,24 +5,73 @@ const GRAPH = 'https://graph.facebook.com/v23.0'
 
 type Row = Record<string, any>
 
-async function get(path: string, token: string, params: Record<string, string> = {}): Promise<Row> {
+type Job = { url: URL; resolve: (r: Row) => void; reject: (e: Error) => void; tries: number }
+let waiting: Job[] = []
+const enqueue = (j: Job) => {
+  if (!waiting.length) setTimeout(flush)
+  waiting.push(j)
+}
+const where = (u: URL) => u.pathname.replace(/^\/v[\d.]+/, '')
+
+/**
+ * One Graph GET. Calls made in the same tick go out together as batch requests of up to 50
+ * (each carries its own token), so a whole pull is a few dozen HTTP requests: Cloudflare's
+ * free plan allows 50 per run. Exported for meta.check.ts.
+ */
+export function get(path: string, token: string, params: Record<string, string> = {}): Promise<Row> {
   const url = new URL(path.startsWith('http') ? path : `${GRAPH}/${path}`)
   for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
   if (!url.searchParams.has('access_token')) url.searchParams.set('access_token', token)
-  // A dropped connection ("fetch failed") is retried twice: one blip in the hundreds of
-  // Messenger page requests would otherwise lose every Messenger lead. Meta's own errors are not retried.
+  return new Promise((resolve, reject) => enqueue({ url, resolve, reject, tries: 0 }))
+}
+
+function flush() {
+  const jobs = waiting
+  waiting = []
+  for (let i = 0; i < jobs.length; i += 50) void send(jobs.slice(i, i + 50))
+}
+
+async function send(jobs: Job[]) {
+  const body = new URLSearchParams({
+    access_token: jobs[0].url.searchParams.get('access_token')!,
+    include_headers: 'false',
+    batch: JSON.stringify(jobs.map((j) => ({ method: 'GET', relative_url: where(j.url).slice(1) + j.url.search }))),
+  })
+  // A dropped connection ("fetch failed") is retried twice: one blip would otherwise lose
+  // every request in the batch. Meta's own errors are not retried.
   let res: Response | undefined
   for (let attempt = 0; !res; attempt++) {
     try {
-      res = await fetch(url)
+      res = await fetch(GRAPH, { method: 'POST', body })
     } catch (e) {
-      if (attempt >= 2) throw e
+      if (attempt >= 2) return jobs.forEach((j) => j.reject(e as Error))
       await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)))
     }
   }
-  const body = await res.json()
-  if (body.error) throw new Error(`${path.split('?')[0].replace(GRAPH, '')}: ${body.error.message}`)
-  return body
+  const out: unknown = await res.json().catch(() => null)
+  if (!Array.isArray(out)) {
+    const why = (out as Row | null)?.error?.message ?? `HTTP ${res.status}`
+    return jobs.forEach((j) => j.reject(new Error(`Graph batch: ${why}`)))
+  }
+  jobs.forEach((j, i) => {
+    const r = out[i] as { code: number; body: string } | null
+    // Meta leaves out (null) an item that took too long: it goes again in the next batch.
+    if (!r) return j.tries++ < 2 ? enqueue(j) : j.reject(new Error(`${where(j.url)}: timed out`))
+    // Batch items get less time than a plain request: a heavy one (Messenger conversations with
+    // their messages) fails with a 5xx "Timeout" there, so it goes again on its own.
+    if (r.code >= 500) return void alone(j)
+    settle(j, JSON.parse(r.body))
+  })
+}
+
+const settle = (j: Job, b: Row) => (b?.error ? j.reject(new Error(`${where(j.url)}: ${b.error.message}`)) : j.resolve(b))
+
+async function alone(j: Job) {
+  try {
+    settle(j, await (await fetch(j.url)).json())
+  } catch (e) {
+    j.reject(e as Error)
+  }
 }
 
 /** Every row of an edge, following paging.next. ponytail: stops at 20 pages (4,000 rows); raise if an edge is bigger. */
