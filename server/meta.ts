@@ -1,4 +1,4 @@
-// Runs on the server only (Vite middleware), so the access token and page tokens
+// Runs on the server only (Vite middleware in dev, server/worker.ts on Cloudflare), so the access token and page tokens
 // never reach the browser. Returns raw Graph API rows; src/data/meta.ts maps them.
 
 const GRAPH = 'https://graph.facebook.com/v23.0'
@@ -207,3 +207,11 @@ async function fetchSocial(p: Row, warnings: string[], adStories: string[], adMe
 }
 
 export type MetaData = Awaited<ReturnType<typeof fetchMeta>>
+
+/** A pull that lost a whole source to an error (Messenger "fetch failed") keeps that source's rows from the last pull. */
+export function keepLost(next: MetaData, prev?: MetaData | null): MetaData {
+  if (!prev || !next.warnings.length) return next
+  const have = new Set(next.social.map((s) => s.source))
+  const lost = prev.social.filter((s) => !have.has(s.source))
+  return lost.length ? { ...next, social: [...next.social, ...lost], warnings: [...next.warnings, `Kept ${lost.length} rows from the previous sync.`] } : next
+}

@@ -1,4 +1,4 @@
-// Runs on the server only (Vite middleware), so the OpenAI key never reaches the browser.
+// Runs on the server only (Vite middleware in dev, server/worker.ts on Cloudflare), so the OpenAI key never reaches the browser.
 // Asks the model how likely each lead is a real person with a real enquiry, not whether they will buy.
 
 export type ScoreInput = {
@@ -160,4 +160,32 @@ export async function scoreLeads(key: string, model: string, leads: ScoreInput[]
     for (const d of done) d.status === 'fulfilled' ? Object.assign(scores, d.value) : errors.push(String(d.reason?.message ?? d.reason))
   }
   return { scores, errors: [...new Set(errors)] }
+}
+
+/** Saved scores by lead id, with a hash of what was scored: a lead is only sent again when it changes. */
+export type Saved = Record<string, Score & { hash: string }>
+
+const sha1 = async (s: string) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(s)))].map((b) => b.toString(16).padStart(2, '0')).join('')
+
+/** POST /api/score with body {leads}: scores the new or changed ones into `saved` (mutated). */
+export async function checkNew(saved: Saved, raw: string, key: string | undefined, model: string): Promise<{ status: number; body: unknown }> {
+  if (!key) return { status: 501, body: { error: 'OPENAI_API_KEY is not set' } }
+  let leads: ScoreInput[]
+  try {
+    leads = JSON.parse(raw).leads
+    if (!Array.isArray(leads) || leads.length > 2000 || !leads.every((l) => typeof l?.id === 'string')) throw 0
+  } catch {
+    return { status: 400, body: { error: 'Send {"leads": [...]} with at most 2000 leads.' } }
+  }
+  // The prompt is part of the hash, so editing it re-scores leads on their next check.
+  const hash = new Map(await Promise.all(leads.map(async (l) => [l.id, await sha1(PROMPT + JSON.stringify(l))] as const)))
+  const todo = leads.filter((l) => saved[l.id]?.hash !== hash.get(l.id))
+  try {
+    const out = await scoreLeads(key, model, todo)
+    for (const l of todo) if (out.scores[l.id]) saved[l.id] = { ...out.scores[l.id], hash: hash.get(l.id)! }
+    return { status: 200, body: { scores: saved, checked: Object.keys(out.scores).length, errors: out.errors } }
+  } catch (e) {
+    return { status: 502, body: { error: String((e as Error)?.message ?? e) } }
+  }
 }
