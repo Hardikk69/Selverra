@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { LEADS, TASKS } from '../data/store'
 import type { Role } from '../data/types'
 import {
   IconCalendar,
@@ -33,11 +34,16 @@ type NavItem = {
 
 const WHO: Record<Role, { name: string; scope: string }> = {
   owner: { name: 'Signed in as Owner', scope: 'Sees every team and every lead' },
-  manager: { name: 'Mansi Shah · Manager', scope: 'Sees her teams: Bridal and Gifting' },
-  sales: { name: 'Neha Shah · Sales', scope: 'Sees only her own leads and tasks' },
+  manager: { name: 'Signed in as Manager', scope: 'Sees their own teams' },
+  sales: { name: 'Signed in as Salesperson', scope: 'Sees only their own leads and tasks' },
 }
 
+/** A nav badge, or none when the count is zero. */
+const badge = (n: number, label: string, tone: 'blush' | 'alert') =>
+  n > 0 ? { text: `${n} ${label}`, tone } : undefined
+
 function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
+  const fresh = badge(LEADS.filter((l) => l.stage === 'New lead').length, 'new', 'blush')
   if (role === 'sales') {
     return {
       main: [
@@ -46,7 +52,7 @@ function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
           route: 'leads',
           label: 'My leads',
           icon: <IconLeads />,
-          badge: { text: '1 new', tone: 'blush' },
+          badge: fresh,
           also: ['kanban', 'lead'],
         },
         { route: 'calendar', label: 'My calendar', icon: <IconCalendar /> },
@@ -54,7 +60,7 @@ function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
           route: 'tasks',
           label: 'My tasks',
           icon: <IconTasks />,
-          badge: { text: '5 left', tone: 'blush' },
+          badge: badge(TASKS.filter((t) => t.due === 'today' && !t.done).length, 'left', 'blush'),
         },
       ],
       foot: [],
@@ -66,7 +72,7 @@ function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
       route: 'leads',
       label: 'Leads',
       icon: <IconLeads />,
-      badge: { text: '6 new', tone: 'blush' },
+      badge: fresh,
       also: ['kanban', 'lead'],
     },
     { route: 'calendar', label: 'Calendar', icon: <IconCalendar /> },
@@ -75,7 +81,7 @@ function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
       route: 'tasks',
       label: 'Tasks',
       icon: <IconTasks />,
-      badge: { text: '4 late', tone: 'alert' },
+      badge: badge(TASKS.filter((t) => t.due === 'overdue').length, 'late', 'alert'),
     },
   ]
   const foot: NavItem[] =

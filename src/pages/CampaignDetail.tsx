@@ -2,24 +2,37 @@ import { useState } from 'react'
 import type { Route } from '../components/Shell'
 import { IconBack } from '../components/icons'
 import { Card, Pill, StatusPill } from '../components/ui'
-import { AD_FORMAT_COLOR, AD_SETS } from '../data/mock'
-import { inr, num } from '../lib/format'
+import { AD_FORMAT_COLOR, AD_SETS, CAMPAIGNS, LEADS, OPEN_CAMPAIGN } from '../data/store'
+import { inr, num, pct } from '../lib/format'
 
-const KPIS = [
-  ['Spend', '₹38,400'],
-  ['Impressions', '2,14,000'],
-  ['Clicks', '4,100'],
-  ['CTR', '1.92%'],
-  ['Leads', '138'],
-  ['Cost per lead', '₹278'],
-  ['Visits scheduled', '26'],
-  ['Cost per visit', '₹1,477'],
-  ['Purchased', '12'],
-  ['Sales value', '₹5,76,000'],
-]
+/** Cost per unit, or a dash when there are no units. */
+const per = (spend: number, n: number | null) => (n ? inr(spend / n) : '—')
 
 export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
-  const [open, setOpen] = useState<Record<string, boolean>>({ as1: true, as2: true, as3: false })
+  const c = CAMPAIGNS.find((x) => x.id === OPEN_CAMPAIGN.id) ?? CAMPAIGNS[0]
+  const sets = AD_SETS.filter((s) => s.campaignId === c?.id)
+  const [open, setOpen] = useState<Record<string, boolean>>(() =>
+    Object.fromEntries(sets.map((s, i) => [s.id, i < 2])),
+  )
+  if (!c) return <p className="m-0 text-sm text-ink-soft">No campaigns in this ad account.</p>
+
+  const KPIS = [
+    ['Spend', inr(c.spend)],
+    ['Impressions', num(c.impressions)],
+    ['Clicks', num(c.clicks)],
+    ['CTR', c.impressions ? pct(c.clicks, c.impressions) : '—'],
+    ['Leads', c.leads === null ? '—' : num(c.leads)],
+    ['Cost per lead', per(c.spend, c.leads)],
+    ['Visits scheduled', c.visits === null ? '—' : num(c.visits)],
+    ['Cost per visit', per(c.spend, c.visits)],
+    ['Purchased', c.won === null ? '—' : num(c.won)],
+    ['Sales value', c.value ? inr(c.value) : '—'],
+  ]
+  const leads = LEADS.filter((l) => l.campaign === c.name)
+  const bySource = [...new Set(leads.map((l) => l.source))].map(
+    (s) => `${s} ${leads.filter((l) => l.source === s).length}`,
+  )
+  const ads = sets.flatMap((s) => s.ads)
 
   return (
     <>
@@ -39,16 +52,13 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="m-0 text-2xl font-bold">Sannjh Bridal – Lead Form</h1>
-              <StatusPill active />
+              <h1 className="m-0 text-2xl font-bold">{c.name}</h1>
+              <StatusPill active={c.status === 'Active'} />
               <span className="rounded-md bg-[#F3F0EE] px-2 py-[3px] text-xs font-medium text-[#3F3A36]">
-                Leads
+                {c.objective}
               </span>
             </div>
-            <p className="m-0 text-sm text-ink-soft">
-              Bridal silver enquiries from brides-to-be in Ahmedabad, through Instagram and Facebook
-              forms.
-            </p>
+            <p className="m-0 text-sm text-ink-soft">{c.desc}</p>
           </div>
           <a
             href="#/leads"
@@ -58,26 +68,8 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
             }}
             className="inline-flex min-h-11 items-center rounded-[10px] bg-rail px-4 text-sm font-semibold text-white no-underline"
           >
-            See this campaign's 138 leads
+            See this campaign's {num(c.leads ?? 0)} leads
           </a>
-        </div>
-
-        <div className="flex flex-wrap gap-x-5 gap-y-2 text-[13px] text-ink-soft">
-          <span>
-            <strong className="text-ink">₹1,300/day</strong> total budget, set on ad sets
-          </span>
-          <span>
-            Started <strong className="text-ink">20 Oct 2026</strong>
-          </span>
-          <span>
-            Runs on <strong className="text-ink">Instagram, Facebook</strong>
-          </span>
-          <span>
-            Form <strong className="text-ink">Sannjh bridal enquiry</strong>
-          </span>
-          <span>
-            Collection <strong className="text-ink">Sannjh</strong>
-          </span>
         </div>
 
         <dl className="m-0 grid gap-2.5 border-t border-line-soft pt-3.5 [grid-template-columns:repeat(auto-fit,minmax(110px,1fr))]">
@@ -89,26 +81,27 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
           ))}
         </dl>
 
-        <p className="m-0 text-[13px] text-ink-soft">
-          Leads by source: Instant Form · Instagram 96 · Instant Form · Facebook 38 · Facebook
-          comment 4
-        </p>
+        {bySource.length ? (
+          <p className="m-0 text-[13px] text-ink-soft">Leads by source: {bySource.join(' · ')}</p>
+        ) : null}
       </Card>
 
       <div className="flex items-center justify-between gap-3">
         <h2 className="m-0 text-lg font-semibold">Ad sets and ads</h2>
-        <span className="text-[13px] text-ink-mute">3 ad sets · 6 of 7 ads running</span>
+        <span className="text-[13px] text-ink-mute">
+          {sets.length} ad sets · {ads.filter((a) => a.status === 'Active').length} of {ads.length} ads running
+        </span>
       </div>
 
-      {AD_SETS.map((s) => {
+      {sets.map((s) => {
         const isOpen = !!open[s.id]
         const metrics = [
           ['Spend', inr(s.spend)],
           ['CTR', s.ctr.toFixed(2) + '%'],
           ['Leads', num(s.leads)],
-          ['Cost/lead', inr(s.spend / s.leads)],
+          ['Cost/lead', per(s.spend, s.leads)],
           ['Visits', num(s.visits)],
-          ['Cost/visit', inr(s.spend / s.visits)],
+          ['Cost/visit', per(s.spend, s.visits)],
           ['Purchased', num(s.won)],
         ]
         return (
@@ -155,8 +148,8 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
                     </tr>
                   </thead>
                   <tbody>
-                    {s.ads.map((a) => (
-                      <tr key={a.name} className="border-t border-line-soft">
+                    {s.ads.map((a, i) => (
+                      <tr key={i} className="border-t border-line-soft">
                         <td className="py-3 pr-3 pl-5">
                           <div className="flex items-center gap-3">
                             <div
@@ -190,7 +183,7 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
                         <td className="px-3 py-3 text-right">{num(a.impressions)}</td>
                         <td className="px-3 py-3 text-right">{a.ctr.toFixed(2)}%</td>
                         <td className="px-3 py-3 text-right font-semibold text-plum">{num(a.leads)}</td>
-                        <td className="py-3 pr-5 pl-3 text-right">{inr(a.spend / a.leads)}</td>
+                        <td className="py-3 pr-5 pl-3 text-right">{per(a.spend, a.leads)}</td>
                       </tr>
                     ))}
                   </tbody>

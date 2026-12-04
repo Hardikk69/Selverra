@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+import { useEffect, useRef, type ReactNode } from 'react'
+import { ShieldCheck, TriangleAlert } from 'lucide-react'
+import type { Score } from '../data/score'
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (
@@ -45,6 +47,27 @@ export function Pill({ tone, children }: { tone: string; children: ReactNode }) 
   return (
     <span className={`whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-semibold ${tone}`}>
       {children}
+    </span>
+  )
+}
+
+const AI_TONE = {
+  Genuine: 'bg-[#DCF5E3] text-good',
+  Doubtful: 'bg-[#FEF3C7] text-[#7A4A06]',
+  'Not genuine': 'bg-[#FDE8E6] text-[#9A2A1C]',
+}
+
+/** The AI genuineness score as a pill: a warning for doubtful or not-genuine leads. Nothing until scored. */
+export function AiBadge({ s }: { s?: Score }) {
+  if (!s) return null
+  const Icon = s.label === 'Genuine' ? ShieldCheck : TriangleAlert
+  return (
+    <span title={s.reasons.join('\n')} className="inline-flex w-fit">
+      <Pill tone={`inline-flex items-center gap-1 ${AI_TONE[s.label]}`}>
+        <Icon size={12} aria-hidden />
+        {s.label} · {s.score}
+        <span className="sr-only"> out of 100, AI genuineness score</span>
+      </Pill>
     </span>
   )
 }
@@ -128,6 +151,72 @@ export function Select({
   )
 }
 
+/**
+ * A filter that looks like Select but takes several values: a dropdown of checkboxes.
+ * value is the ticked options joined by commas; '' means none ticked, shown as "All".
+ */
+export function MultiSelect({
+  label,
+  value,
+  options,
+  onChange,
+  wide = false,
+}: {
+  label: string
+  value: string
+  options: string[]
+  onChange: (v: string) => void
+  wide?: boolean
+}) {
+  const ref = useRef<HTMLDetailsElement>(null)
+  const on = value ? value.split(',') : []
+  // Close on a click outside or Escape, like a native select.
+  useEffect(() => {
+    const close = (e: Event) => {
+      const d = ref.current
+      if (d?.open && (e instanceof KeyboardEvent ? e.key === 'Escape' : !d.contains(e.target as Node))) d.open = false
+    }
+    document.addEventListener('mousedown', close)
+    document.addEventListener('keydown', close)
+    return () => {
+      document.removeEventListener('mousedown', close)
+      document.removeEventListener('keydown', close)
+    }
+  }, [])
+  const toggle = (o: string) =>
+    onChange(options.filter((x) => (x === o ? !on.includes(o) : on.includes(x))).join(','))
+  return (
+    <div className={`flex flex-col gap-1 text-xs font-medium text-ink-mute ${wide ? 'w-full min-w-0' : 'w-[172px] shrink-0'}`}>
+      <span aria-hidden="true">{label}</span>
+      <details ref={ref} className="relative">
+        <summary
+          aria-label={`${label}: ${on.length ? on.join(', ') : 'All'}`}
+          className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] font-normal text-ink [&::-webkit-details-marker]:hidden"
+        >
+          <span className="truncate">{on.length ? on.join(', ') : 'All'}</span>
+          <svg width="10" height="6" viewBox="0 0 10 6" aria-hidden="true" className="shrink-0">
+            <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" />
+          </svg>
+        </summary>
+        <fieldset className="absolute top-[calc(100%+4px)] left-0 z-20 m-0 flex min-w-full flex-col gap-0.5 rounded-[10px] border border-[#DCD5D1] bg-surface p-1.5 shadow-[0_6px_20px_rgba(0,0,0,0.12)]">
+          <legend className="sr-only">{label}</legend>
+          {options.map((o) => (
+            <label key={o} className="flex min-h-9 cursor-pointer items-center gap-2 whitespace-nowrap rounded-md px-2 text-[13px] font-normal text-ink hover:bg-well">
+              <input type="checkbox" checked={on.includes(o)} onChange={() => toggle(o)} className="h-4 w-4 cursor-pointer accent-rail" />
+              {o}
+            </label>
+          ))}
+          {on.length ? (
+            <button type="button" onClick={() => onChange('')} className="mt-0.5 min-h-8 cursor-pointer rounded-md border-0 bg-transparent px-2 text-left text-xs font-semibold text-plum underline">
+              Show all
+            </button>
+          ) : null}
+        </fieldset>
+      </details>
+    </div>
+  )
+}
+
 export function Bar({ width, color = 'var(--color-plum)' }: { width: string; color?: string }) {
   return (
     <span className="block h-2 overflow-hidden rounded-[4px] bg-line-soft">
@@ -186,9 +275,9 @@ export function PageHead({
   )
 }
 
-export type Period = 'today' | 'week' | 'month'
+export type Period = 'today' | 'week' | 'month' | 'all'
 
-/** Today / This week / This month chip group, shared by all three dashboards. */
+/** Today / This week / This month / All time chip group, shared by all three dashboards. */
 export function PeriodChips({
   value,
   onChange,
@@ -203,6 +292,7 @@ export function PeriodChips({
           ['today', 'Today'],
           ['week', 'This week'],
           ['month', 'This month'],
+          ['all', 'All time'],
         ] as [Period, string][]
       ).map(([id, label]) => {
         const on = id === value

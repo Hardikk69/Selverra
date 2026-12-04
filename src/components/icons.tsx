@@ -123,3 +123,37 @@ export const IconExport = ({ size = 16 }: P) => (
     <path d="M7 8l5-5 5 5M12 3v12" />
   </svg>
 )
+
+/** Meta or Instagram logo for where a lead came from; nothing for other sources. */
+export const SourceLogo = ({ source, size = 14 }: { source: string; size?: number }) => {
+  const ig = /instagram/i.test(source)
+  if (!ig && !/facebook/i.test(source)) return null
+  const svg = { width: size, height: size, viewBox: '0 0 24 24', role: 'img', 'aria-label': source, className: 'shrink-0' }
+  return ig ? (
+    <svg {...svg}>
+      <title>{source}</title>
+      <defs>
+        <linearGradient id="ig-logo" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stopColor="#FEDA75" />
+          <stop offset="0.35" stopColor="#FA7E1E" />
+          <stop offset="0.6" stopColor="#D62976" />
+          <stop offset="1" stopColor="#4F5BD5" />
+        </linearGradient>
+      </defs>
+      <rect x="1" y="1" width="22" height="22" rx="6.5" fill="url(#ig-logo)" />
+      <circle cx="12" cy="12" r="4.6" fill="none" stroke="#fff" strokeWidth="2" />
+      <circle cx="17.6" cy="6.4" r="1.3" fill="#fff" />
+    </svg>
+  ) : (
+    <svg {...svg}>
+      <title>{source}</title>
+      <path
+        d="M12 12c-1.6-2.6-3-4.5-5-4.5S3 9.6 3 12.5s1.6 4 3.3 4c2 0 3.5-2.2 5.7-4.5s3.7-4.5 5.7-4.5S21 9.6 21 12.5s-1.6 4-3.3 4c-2 0-3.4-1.9-5.7-4.5z"
+        fill="none"
+        stroke="#0866FF"
+        strokeWidth="2.4"
+        strokeLinejoin="round"
+      />
+    </svg>
+  )
+}

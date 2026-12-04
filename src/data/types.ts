@@ -35,7 +35,10 @@ export type TaskType = 'Call' | 'Message' | 'Site visit' | 'Future contact' | 'O
 export interface Lead {
   id: string
   name: string
+  /** Their Meta profile name, when known; can differ from the name typed in a form. */
+  metaName: string
   phone: string
+  email: string
   source: string
   campaign: string
   adset: string
@@ -44,7 +47,13 @@ export interface Lead {
   status: Temp
   rep: string
   received: string
-  when: 'today' | 'week' | 'month'
+  /** ISO time the lead arrived. */
+  created: string
+  /** Form questions and answers, as the lead filled them in. */
+  answers: [string, string][]
+  /** The whole DM conversation, or every comment they left, oldest first. Empty for form leads. */
+  thread: { me: boolean; text: string; at: string }[]
+  when: 'today' | 'week' | 'month' | 'older'
   next: string
   late: boolean
 }
@@ -64,7 +73,7 @@ export interface Task {
 export interface Campaign {
   id: string
   name: string
-  objective: 'Leads' | 'Messages' | 'Traffic' | 'Awareness' | 'Engagement'
+  objective: 'Leads' | 'Messages' | 'Traffic' | 'Awareness' | 'Engagement' | 'Sales'
   status: 'Active' | 'Paused'
   desc: string
   adsets: number
@@ -92,6 +101,7 @@ export interface Ad {
 }
 
 export interface AdSet {
+  campaignId: string
   id: string
   name: string
   audience: string
@@ -119,13 +129,16 @@ export const TASK_CHIP: Record<TaskType, string> = {
   Other: 'bg-[#EFEEED] text-[#52504D]',
 }
 
-export const REPS: Record<string, [string, string]> = {
-  'Neha Shah': ['NS', '#7A3B4A'],
-  'Amit Patel': ['AP', '#355E7A'],
-  'Sneha Rao': ['SR', '#5B6B2E'],
-  'Ravi Mehta': ['RM', '#7A5A1F'],
-  Unassigned: ['?', '#8A817C'],
-}
+const AVATAR_BG = ['#7A3B4A', '#355E7A', '#5B6B2E', '#7A5A1F', '#0F5F58', '#6B21A8']
+
+/** Initials and a stable colour for a person's avatar. */
+export const avatar = (name: string): [string, string] =>
+  name === 'Unassigned' || !name.trim()
+    ? ['?', '#8A817C']
+    : [
+        name.trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
+        AVATAR_BG[[...name].reduce((a, c) => a + c.charCodeAt(0), 0) % AVATAR_BG.length],
+      ]
 
 export const SOURCES = [
   'Instant Form · Instagram',
@@ -152,4 +165,5 @@ export const COLLECTIONS = [
   'Zoeya',
   'Aangan',
   'Dawaat',
+  'Moonlit',
 ]

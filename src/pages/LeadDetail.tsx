@@ -1,11 +1,11 @@
 import { useState } from 'react'
+import { MessageCircle } from 'lucide-react'
 import type { Route } from '../components/Shell'
-import { IconBack, IconCalendar, IconPhone, IconPlus } from '../components/icons'
-import { Card, CardHead, Pill, Select, Toast } from '../components/ui'
-import { LEAD_DETAIL, MEMBERS } from '../data/mock'
-import { COLLECTIONS, STAGES, STAGE_COLOR, TEMP_PILL, type Stage, type Temp } from '../data/types'
-
-const L = LEAD_DETAIL
+import { IconBack, IconCalendar, IconPhone, IconPlus, SourceLogo } from '../components/icons'
+import { AiBadge, Card, CardHead, Pill, Select, Toast } from '../components/ui'
+import { PARTS, SCORES, checkLeads, scoreBusy, useScores } from '../data/score'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS } from '../data/store'
+import { COLLECTIONS, STAGES, STAGE_COLOR, TEMP_PILL, type Lead, type Stage, type Temp } from '../data/types'
 
 /** The stages a lead walks through in order. The rest are outcomes, shown apart. */
 const PATH: Stage[] = [
@@ -20,7 +20,7 @@ const PATH: Stage[] = [
 ]
 const OUTCOMES: Stage[] = ['No reply', 'Not interested', 'Future contact']
 
-const SALES = MEMBERS.filter((m) => m.role === 'Salesperson').map((m) => m.name)
+const SALES = ['Unassigned', ...SALESPEOPLE]
 
 /** A row of the contact card. A missing value reads as a prompt, not as data. */
 function Row({
@@ -28,11 +28,13 @@ function Row({
   value,
   chip,
   action,
+  onAction,
 }: {
   label: string
   value: string | null
   chip?: string
   action: string
+  onAction?: () => void
 }) {
   return (
     <div className="grid items-center gap-3 border-t border-line-soft py-2.5 first:border-0 first:pt-0 [grid-template-columns:minmax(110px,150px)_1fr_auto]">
@@ -50,6 +52,7 @@ function Row({
         ) : null}
         <button
           type="button"
+          onClick={onAction}
           className="min-h-8 cursor-pointer whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink"
         >
           {action}
@@ -59,16 +62,35 @@ function Row({
   )
 }
 
-export default function LeadDetail({
-  go,
-  moved,
-  setMoved,
-}: {
+type Props = {
   go: (r: Route) => void
   moved: Record<string, Stage>
   setMoved: (f: (p: Record<string, Stage>) => Record<string, Stage>) => void
-}) {
-  // A drag on the kanban wins over the mock's own stage.
+}
+
+export default function LeadDetail(props: Props) {
+  const L = LEADS.find((l) => l.id === OPEN_LEAD.id)
+  if (L) return <LeadView key={L.id} L={L} {...props} />
+  return (
+    <Card className="flex flex-col items-start gap-3">
+      <p className="m-0 text-sm text-ink-mute">Pick a lead from the Leads list to see it here.</p>
+      <a
+        href="#/leads"
+        onClick={(e) => {
+          e.preventDefault()
+          props.go('leads')
+        }}
+        className="inline-flex min-h-8 items-center gap-1.5 text-[13px] font-semibold no-underline"
+      >
+        <IconBack />
+        All leads
+      </a>
+    </Card>
+  )
+}
+
+function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
+  // A drag on the kanban wins over the lead's own stage.
   const stage = moved[L.id] ?? L.stage
   const setStage = (next: Stage) => setMoved((p) => ({ ...p, [L.id]: next }))
   const [pick, setPick] = useState<Stage>(
@@ -78,8 +100,19 @@ export default function LeadDetail({
   const [status, setStatus] = useState<Temp>(L.status)
   const [collection, setCollection] = useState(L.collection)
   const [note, setNote] = useState('')
-  const [notes, setNotes] = useState(L.notes)
+  const [notes, setNotes] = useState<{ at: string; who: string; text: string }[]>([])
+  const task = TASKS.find((t) => t.lead === L.name && !t.done)
+  const dupes = L.phone === 'No phone' ? [] : LEADS.filter((l) => l.phone === L.phone && l.id !== L.id)
   const [toast, setToast] = useState<string | null>(null)
+  const [checking, setChecking] = useState(false)
+  useScores()
+  const autoChecking = scoreBusy()
+  const ai = SCORES[L.id]
+  const aiCheck = async () => {
+    setChecking(true)
+    setToast(await checkLeads([L]).catch((e: Error) => `AI check failed: ${e.message}`))
+    setChecking(false)
+  }
 
   const reached = PATH.indexOf(stage)
 
@@ -120,8 +153,12 @@ export default function LeadDetail({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="flex min-w-0 flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="m-0 text-2xl font-bold">{L.name}</h1>
+              <h1 className="m-0 flex items-center gap-2 text-2xl font-bold">
+                <SourceLogo source={L.source} size={22} />
+                {L.name}
+              </h1>
               <Pill tone={TEMP_PILL[status]}>{status}</Pill>
+              <AiBadge s={ai} />
               <span className="flex items-center gap-2 rounded-md bg-[#F3F0EE] px-2 py-1 text-xs font-medium text-[#3F3A36]">
                 <span
                   aria-hidden="true"
@@ -132,7 +169,7 @@ export default function LeadDetail({
               </span>
             </div>
             <p className="m-0 text-sm text-ink-soft">
-              {L.phone ?? 'No phone yet'} · {L.instagram} · {collection} delicate
+              {L.phone} · {collection}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
@@ -141,7 +178,7 @@ export default function LeadDetail({
               className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink"
             >
               <IconPhone />
-              Add phone to call
+              {L.phone === 'No phone' ? 'Add phone to call' : 'Call'}
             </button>
             <button
               type="button"
@@ -236,20 +273,38 @@ export default function LeadDetail({
           <Card className="flex flex-col gap-1">
             <CardHead title="Contact information" aside="Missing details can be added by hand" />
             <dl className="m-0 flex flex-col">
-              <Row label="Full name" value={L.name} chip={L.filledBy.name} action="Edit" />
+              <Row label="Full name" value={L.name} chip={L.answers[0]?.[0] === 'Form' ? 'From form' : 'From Meta'} action="Edit" />
+              {L.metaName && L.metaName !== L.name ? (
+                <Row
+                  label="Meta name"
+                  value={L.metaName}
+                  chip="Meta profile"
+                  action="Copy"
+                  onAction={() =>
+                    navigator.clipboard.writeText(L.metaName).then(
+                      () => setToast('Meta name copied.'),
+                      () => setToast('Could not copy the name.'),
+                    )
+                  }
+                />
+              ) : null}
               <Row
-                label="Instagram"
-                value={L.instagram}
-                chip={L.filledBy.instagram}
-                action="Edit"
+                label="Phone"
+                value={L.phone === 'No phone' ? null : L.phone}
+                chip={L.phone === 'No phone' ? undefined : 'From Meta'}
+                action={L.phone === 'No phone' ? '+ Add phone' : 'Edit'}
               />
-              <Row label="Phone" value={L.phone} action="+ Add phone" />
-              <Row label="Alternate phone" value={L.altPhone} action="+ Add alternate phone" />
-              <Row label="Email" value={L.email} action="+ Add email" />
-              <Row label="City / area" value={L.city} chip={L.filledBy.city} action="Edit" />
-              <Row label="Birthday" value={L.birthday} action="+ Add birthday" />
-              <Row label="Anniversary" value={L.anniversary} action="+ Add anniversary" />
-              <Row label="Address" value={L.address} action="+ Add address" />
+              <Row label="Alternate phone" value={null} action="+ Add alternate phone" />
+              <Row
+                label="Email"
+                value={L.email || null}
+                chip={L.email ? 'From Meta' : undefined}
+                action={L.email ? 'Edit' : '+ Add email'}
+              />
+              <Row label="City / area" value={null} action="+ Add city" />
+              <Row label="Birthday" value={null} action="+ Add birthday" />
+              <Row label="Anniversary" value={null} action="+ Add anniversary" />
+              <Row label="Address" value={null} action="+ Add address" />
             </dl>
           </Card>
 
@@ -267,8 +322,8 @@ export default function LeadDetail({
                 [
                   ['Source', L.source],
                   ['Received', L.received],
-                  ['Campaign', L.campaign ?? 'Not from an ad — messaged the page directly'],
-                  ['Ad set · Ad', L.adset ?? '—'],
+                  ['Campaign', L.campaign],
+                  ['Ad set', L.adset],
                 ] as [string, string][]
               ).map(([k, v]) => (
                 <div key={k} className="flex flex-col gap-0.5">
@@ -277,27 +332,73 @@ export default function LeadDetail({
                 </div>
               ))}
             </dl>
-            <figure className="m-0 flex flex-col gap-1 rounded-[10px] bg-well p-3">
-              <figcaption className="text-xs text-ink-mute">Her first message</figcaption>
-              <p className="m-0 text-[13px] text-ink">{L.firstMessage}</p>
-            </figure>
+            {L.answers.length ? (
+              <dl className="m-0 flex flex-col gap-2 rounded-[10px] bg-well p-3 text-[13px]">
+                {L.answers.map(([q, a]) => (
+                  <div key={q} className="flex flex-col gap-0.5">
+                    <dt className="text-xs text-ink-mute">{q}</dt>
+                    <dd className="m-0 break-all text-ink">
+                      {/^https?:\/\//.test(a) ? (
+                        <span className="flex items-start gap-2">
+                          <a href={a} target="_blank" rel="noreferrer" className="min-w-0 font-medium text-plum">
+                            {a}
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              navigator.clipboard.writeText(a).then(
+                                () => setToast('Link copied.'),
+                                () => setToast('Could not copy the link.'),
+                              )
+                            }
+                            className="shrink-0 cursor-pointer rounded-md border border-line bg-white px-2 py-0.5 text-xs font-medium text-ink-soft hover:text-ink"
+                          >
+                            Copy link
+                          </button>
+                        </span>
+                      ) : (
+                        a
+                      )}
+                    </dd>
+                  </div>
+                ))}
+              </dl>
+            ) : null}
           </Card>
 
+          {L.thread.length ? (
+            <Card className="flex flex-col gap-3">
+              <CardHead
+                title={L.source.includes('comment') ? 'Comments' : 'Conversation'}
+                aside={`${L.thread.length} message${L.thread.length === 1 ? '' : 's'}`}
+              />
+              <ol className="m-0 flex max-h-[480px] list-none flex-col gap-2 overflow-y-auto p-0">
+                {L.thread.map((m, i) => (
+                  <li key={i} className={`flex max-w-[85%] flex-col gap-0.5 ${m.me ? 'items-end self-end' : 'items-start'}`}>
+                    <span
+                      className={`whitespace-pre-wrap break-words rounded-[10px] px-3 py-2 text-[13px] ${m.me ? 'bg-chip text-ink-soft' : 'bg-well text-ink'}`}
+                    >
+                      {!m.me && <MessageCircle size={14} aria-hidden className="mr-1.5 inline align-[-2px] text-plum" />}
+                      {m.text}
+                    </span>
+                    <span className="text-[11px] text-ink-mute">
+                      {m.me ? 'You · ' : ''}
+                      {new Date(m.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </Card>
+          ) : null}
+
           <Card className="flex flex-col gap-1">
-            <CardHead title="Activity" aside={L.timeline.length + ' entries'} />
-            {L.timeline.map((e, i) => (
-              <div
-                key={i}
-                className="grid gap-x-4 gap-y-0.5 border-t border-line-soft py-3 first:border-0 [grid-template-columns:minmax(90px,110px)_1fr]"
-              >
-                <span className="text-xs text-ink-mute">{e.at}</span>
-                <span className="text-[13px] font-semibold text-ink">{e.title}</span>
-                <span />
-                <p className="m-0 text-[13px] text-ink-mute">
-                  {e.who} · {e.text}
-                </p>
-              </div>
-            ))}
+            <CardHead title="Activity" aside="1 entry" />
+            <div className="grid gap-x-4 gap-y-0.5 py-3 [grid-template-columns:minmax(90px,110px)_1fr]">
+              <span className="text-xs text-ink-mute">{L.received}</span>
+              <span className="text-[13px] font-semibold text-ink">Lead created from {L.source}</span>
+              <span />
+              <p className="m-0 text-[13px] text-ink-mute">{L.campaign}</p>
+            </div>
           </Card>
         </div>
 
@@ -337,14 +438,16 @@ export default function LeadDetail({
                 </a>
               }
             />
-            <div className="flex flex-col gap-0.5 rounded-[10px] bg-[#F3EFF1] p-3">
-              <span className="text-[13px] font-semibold text-plum">
-                {L.nextTask.title} — {L.nextTask.when}
-              </span>
-              <span className="text-xs text-ink-mute">
-                {L.nextTask.rep} · also shows in the Calendar
-              </span>
-            </div>
+            {task ? (
+              <div className="flex flex-col gap-0.5 rounded-[10px] bg-[#F3EFF1] p-3">
+                <span className="text-[13px] font-semibold text-plum">
+                  {task.title} — {task.time}
+                </span>
+                <span className="text-xs text-ink-mute">{task.rep} · also shows in the Calendar</span>
+              </div>
+            ) : (
+              <p className="m-0 text-[13px] text-ink-mute">No task yet.</p>
+            )}
             <button
               type="button"
               className="min-h-10 cursor-pointer rounded-[10px] border border-line bg-surface text-[13px] font-semibold text-ink"
@@ -388,10 +491,58 @@ export default function LeadDetail({
           </Card>
 
           <Card className="flex flex-col gap-2">
+            <CardHead title="AI genuineness" aside={ai ? `${ai.score} / 100` : undefined} />
+            {ai ? (
+              <>
+                <AiBadge s={ai} />
+                <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                  {(Object.keys(PARTS) as (keyof typeof PARTS)[]).map((k) => (
+                    <div key={k} className="flex justify-between gap-2">
+                      <dt className="capitalize text-ink-mute">{k}</dt>
+                      <dd className="m-0 font-medium text-ink">
+                        {ai.parts[k]} / {PARTS[k]}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                {ai.redFlag ? <p className="m-0 text-xs font-semibold text-bad">Red flag: capped at 15</p> : null}
+                <ul className="m-0 flex flex-col gap-1 pl-4 text-[13px] text-ink">
+                  {ai.reasons.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+                <button
+                  type="button"
+                  onClick={aiCheck}
+                  disabled={checking}
+                  className="min-h-8 w-fit cursor-pointer rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {checking ? 'Checking…' : 'Check again'}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={aiCheck}
+                disabled={checking || autoChecking}
+                className="min-h-10 cursor-pointer rounded-[10px] border border-line bg-surface text-[13px] font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {checking || autoChecking ? 'Checking…' : 'Check this lead'}
+              </button>
+            )}
+            <p className="m-0 text-xs text-ink-mute">
+              Whether the lead looks real, not whether they will buy. AI can be wrong: use it as a warning only.
+            </p>
+          </Card>
+
+          <Card className="flex flex-col gap-2">
             <CardHead title="Duplicate check" />
             <p className="m-0 text-[13px] text-plum">
-              No other lead has this Instagram handle. Once a phone number is added, the CRM checks
-              it too and merges repeat enquiries.
+              {L.phone === 'No phone'
+                ? 'No phone number yet. Once one is added, the CRM checks it for repeat enquiries.'
+                : dupes.length
+                  ? `Same phone as ${dupes.map((d) => d.name).join(', ')}.`
+                  : 'No other lead has this phone number.'}
             </p>
           </Card>
         </div>

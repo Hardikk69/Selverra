@@ -1,0 +1,209 @@
+// Runs on the server only (Vite middleware), so the access token and page tokens
+// never reach the browser. Returns raw Graph API rows; src/data/meta.ts maps them.
+
+const GRAPH = 'https://graph.facebook.com/v23.0'
+
+type Row = Record<string, any>
+
+async function get(path: string, token: string, params: Record<string, string> = {}): Promise<Row> {
+  const url = new URL(path.startsWith('http') ? path : `${GRAPH}/${path}`)
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v)
+  if (!url.searchParams.has('access_token')) url.searchParams.set('access_token', token)
+  // A dropped connection ("fetch failed") is retried twice: one blip in the hundreds of
+  // Messenger page requests would otherwise lose every Messenger lead. Meta's own errors are not retried.
+  let res: Response | undefined
+  for (let attempt = 0; !res; attempt++) {
+    try {
+      res = await fetch(url)
+    } catch (e) {
+      if (attempt >= 2) throw e
+      await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)))
+    }
+  }
+  const body = await res.json()
+  if (body.error) throw new Error(`${path.split('?')[0].replace(GRAPH, '')}: ${body.error.message}`)
+  return body
+}
+
+/** Every row of an edge, following paging.next. ponytail: stops at 20 pages (4,000 rows); raise if an edge is bigger. */
+async function all(path: string, token: string, params: Record<string, string> = {}): Promise<Row[]> {
+  const out: Row[] = []
+  let page = await get(path, token, { limit: '200', ...params })
+  for (let i = 0; ; i++) {
+    out.push(...(page.data ?? []))
+    if (!page.paging?.next || i >= 19) return out
+    page = await get(page.paging.next, token)
+  }
+}
+
+const INSIGHTS = 'insights.date_preset(this_month){spend,impressions,clicks,ctr,actions}'
+
+export async function fetchMeta(token: string, accountId?: string) {
+  const act =
+    (accountId && (accountId.startsWith('act_') ? accountId : `act_${accountId}`)) ||
+    (await get('me/adaccounts', token, { fields: 'id', limit: '1' })).data?.[0]?.id
+  if (!act) throw new Error('This token has no ad account. Set META_AD_ACCOUNT_ID.')
+
+  const [account, campaigns, adsets, ads, pages] = await Promise.all([
+    get(act, token, { fields: 'name,account_id,currency' }),
+    all(`${act}/campaigns`, token, { fields: `name,objective,effective_status,start_time,${INSIGHTS}` }),
+    all(`${act}/adsets`, token, {
+      fields: `name,campaign_id,effective_status,daily_budget,lifetime_budget,targeting,destination_type,start_time,end_time,${INSIGHTS}`,
+    }),
+    all(`${act}/ads`, token, {
+      fields: `name,adset_id,campaign_id,effective_status,creative{title,call_to_action_type,object_type,effective_object_story_id,effective_instagram_media_id},${INSIGHTS}`,
+    }),
+    all('me/accounts', token, { fields: 'name,access_token,instagram_business_account{id,username}' }),
+  ])
+
+  // Lead forms and leads need each Page's own token. One failing Page or form
+  // (missing leads_retrieval, not an admin) is reported, not fatal.
+  const warnings: string[] = []
+  const forms = (
+    await Promise.all(
+      pages.map((p) =>
+        all(`${p.id}/leadgen_forms`, p.access_token, { fields: 'name,leads_count,status' }).then(
+          (fs) => fs.map((f): Row => ({ ...f, page: p.name, token: p.access_token })),
+          (e) => (warnings.push(String(e.message)), []),
+        ),
+      ),
+    )
+  ).flat()
+  const leads = (
+    await Promise.all(
+      forms.map((f) =>
+        all(`${f.id}/leads`, f.token, {
+          fields: 'created_time,field_data,ad_name,adset_id,adset_name,campaign_name,platform',
+        }).then(
+          (ls) => ls.map((l): Row => ({ ...l, form: f.name })),
+          (e) => (warnings.push(String(e.message)), []),
+        ),
+      ),
+    )
+  ).flat()
+
+  // Ad comments sit on the ads' own posts, which the Page feed does not list.
+  const adPosts = (k: string) => [...new Set(ads.map((a) => a.creative?.[k]).filter(Boolean) as string[])]
+  const social = (
+    await Promise.all(
+      pages.map((p) => fetchSocial(p, warnings, adPosts('effective_object_story_id'), adPosts('effective_instagram_media_id'))),
+    )
+  ).flat()
+
+  return {
+    account,
+    campaigns,
+    adsets,
+    ads,
+    pages: pages.map((p) => p.name as string),
+    forms: forms.map(({ token: _t, ...f }) => f),
+    leads,
+    social,
+    warnings,
+  }
+}
+
+/** Several objects, 10 requests at a time. One that fails (a deleted ad post) is skipped. */
+async function byIds(ids: string[], token: string, fields: string): Promise<Row[]> {
+  const out: Row[] = []
+  for (let i = 0; i < ids.length; i += 10)
+    out.push(...(await Promise.all(ids.slice(i, i + 10).map((id) => get(id, token, { fields }).catch(() => null)))).filter((r): r is Row => !!r))
+  return out
+}
+
+/** One message in a lead's conversation. me = sent by the Page. */
+export type Msg = { me: boolean; text: string; at: string }
+
+/** A person who reached the Page outside a lead form: a DM or a comment. created_time is their first message. */
+export type Social = { id: string; name: string; psid?: string; source: string; created_time: string; link: string; post?: string; thread: Msg[] }
+
+// Meta sends a private-use character for stickers, likes and attachments.
+const says = (text: string | undefined, attached = false) =>
+  (text ?? '').replace(/[\u{E000}-\u{F8FF}\u{F0000}-\u{10FFFF}]/gu, '').trim() ||
+  (attached ? 'Sent an attachment' : 'Sent a sticker or reaction')
+
+/**
+ * Messenger and Instagram DMs, plus Facebook and Instagram comments, one row per
+ * person per source, carrying their whole conversation: every Messenger message
+ * both ways, or every comment they left.
+ * Comments come from the latest 100 posts / 100 IG media plus every ad's post.
+ * ponytail: 100 comments per post; page through comments if a post gets more.
+ */
+async function fetchSocial(p: Row, warnings: string[], adStories: string[], adMedia: string[]): Promise<Social[]> {
+  const t = p.access_token as string
+  const ig = p.instagram_business_account as Row | undefined
+  const out: Social[] = []
+  const add = (r: Omit<Social, 'created_time'> & { created_time?: string }) =>
+    out.push({ ...r, created_time: r.created_time ?? r.thread.reduce((a, m) => (m.at < a ? m.at : a), r.thread[0]?.at ?? '') })
+  const safe = (what: string, job: () => Promise<void>) =>
+    job().catch((e) => void warnings.push(`${p.name} ${what}: ${e.message}`))
+
+  await Promise.all([
+    safe('Messenger', async () => {
+      const fields = 'link,participants,messages.limit(50){message,from,created_time,attachments.limit(1){name}}'
+      const convs = await all(`${p.id}/conversations`, t, { fields, limit: '100' })
+      await Promise.all(
+        convs.map(async (c) => {
+          const who = (c.participants?.data as Row[] | undefined)?.find((x) => x.id !== p.id)
+          if (!who) return
+          // Most chats fit in the first 50; longer ones page through the rest.
+          const next = c.messages?.paging?.next as string | undefined
+          const ms: Row[] = [...(c.messages?.data ?? []), ...(next ? await all(next, t, { limit: '100' }) : [])]
+          add({
+            id: c.id,
+            name: who.name ?? 'Messenger user',
+            psid: who.id,
+            source: 'Facebook Messenger',
+            link: c.link ? `https://facebook.com${c.link}` : '',
+            // Meta lists newest first; oldest first keeps same-second messages in order through the stable sort below.
+            thread: ms.reverse().map((m) => ({ me: m.from?.id === p.id, text: says(m.message, !!m.attachments), at: m.created_time })),
+          })
+        }),
+      )
+    }),
+    ig &&
+      safe('Instagram DMs', async () => {
+        for (const c of await all(`${p.id}/conversations`, t, { platform: 'instagram', fields: 'updated_time,participants', limit: '10' })) {
+          const who = (c.participants?.data as Row[] | undefined)?.find((x) => x.username !== ig.username)
+          if (who) add({ id: c.id, name: who.username ? `@${who.username}` : 'Instagram user', source: 'Instagram DM', created_time: c.updated_time, link: '', thread: [] })
+        }
+      }),
+    safe('Facebook comments', async () => {
+      const fields = 'permalink_url,comments.limit(100){from,message,created_time}'
+      const feed = ((await get(`${p.id}/feed`, t, { fields, limit: '100' })).data ?? []) as Row[]
+      const mine = adStories.filter((id) => id.startsWith(`${p.id}_`) && !feed.some((f) => f.id === id))
+      for (const post of [...feed, ...(await byIds(mine, t, fields))])
+        for (const c of post.comments?.data ?? [])
+          if (c.from?.id !== p.id)
+            add({ id: c.from?.id ?? c.id, name: c.from?.name ?? 'Facebook user', source: 'Facebook comment', link: post.permalink_url ?? '', post: post.id, thread: [{ me: false, text: says(c.message), at: c.created_time }] })
+    }),
+    ig &&
+      safe('Instagram comments', async () => {
+        const fields = 'permalink,comments.limit(100){username,text,timestamp}'
+        const media = ((await get(`${ig.id}/media`, t, { fields, limit: '100' })).data ?? []) as Row[]
+        // ponytail: assumes the ads' Instagram media belong to this Page's IG account (one Page here).
+        const mine = adMedia.filter((id) => !media.some((m) => m.id === id))
+        for (const m of [...media, ...(await byIds(mine, t, fields))])
+          for (const c of m.comments?.data ?? [])
+            if (c.username !== ig.username)
+              add({ id: `ig:${c.username}`, name: `@${c.username}`, source: 'Instagram comment', link: m.permalink ?? '', post: m.id, thread: [{ me: false, text: says(c.text), at: c.timestamp }] })
+      }),
+  ])
+
+  // One row per person and source: all their messages, oldest first; link and post from the first.
+  const people = new Map<string, Social>()
+  for (const r of out) {
+    const k = `${r.source}|${r.id}`
+    const had = people.get(k)
+    if (!had) people.set(k, r)
+    else {
+      had.thread.push(...r.thread)
+      if (r.created_time < had.created_time) Object.assign(had, { created_time: r.created_time, link: r.link, post: r.post })
+    }
+  }
+  // Meta's paging can return a chat twice: drop repeated messages.
+  const once = (ms: Msg[]) => [...new Map(ms.map((m) => [`${m.at}|${m.me}|${m.text}`, m])).values()]
+  return [...people.values()].map((s) => ({ ...s, thread: once(s.thread).sort((a, b) => a.at.localeCompare(b.at)) }))
+}
+
+export type MetaData = Awaited<ReturnType<typeof fetchMeta>>

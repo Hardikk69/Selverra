@@ -3,11 +3,12 @@ import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Bar, Card, CardHead, PageHead, PeriodChips, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
-import { MY_PIPELINE, PERIOD_LABEL, PERIOD_SHARE, TASKS } from '../data/mock'
-import { STAGE_COLOR, TASK_CHIP, type Role } from '../data/types'
+import { LEADS, OPEN_LEAD, PERIOD_LABEL, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
+import { STAGES, STAGE_COLOR, TASK_CHIP, type Role } from '../data/types'
 import { barWidth } from '../lib/format'
 
-const MY_TASK_IDS = ['t5', 't6', 't8', 't11', 't13', 't14', 't17']
+const HOUR = new Date().getHours()
+const GREETING = HOUR < 12 ? 'Good morning' : HOUR < 17 ? 'Good afternoon' : 'Good evening'
 
 export default function SalesDashboard({
   role,
@@ -18,67 +19,57 @@ export default function SalesDashboard({
   setRole: (r: Role) => void
   go: (r: Route) => void
 }) {
-  const [period, setPeriod] = useState<Period>('month')
+  const [period, setPeriod] = useState<Period>('all')
   const [contacted, setContacted] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
-  const [done, setDone] = useState<Record<string, boolean>>({ t5: true, t6: true })
+  const [done, setDone] = useState<Record<string, boolean>>({})
 
-  const plan = MY_TASK_IDS.map((id) => TASKS.find((t) => t.id === id)!).map((t) => ({
+  const fresh = LEADS.find((l) => l.stage === 'New lead')
+  const plan = TASKS.filter((t) => t.due === 'today').map((t) => ({
     ...t,
-    // The new-lead task flips to done the moment she says she has messaged Ishita.
-    done: done[t.id] ?? (t.id === 't8' ? contacted : t.done),
-    title: t.id === 't8' && contacted ? 'First message sent' : t.title,
-    flag: t.id === 't8' && !contacted ? 'Due now' : '',
+    done: done[t.id] ?? t.done,
+    flag: '',
   }))
 
   const doneCount = plan.filter((p) => p.done).length
-  const share = PERIOD_SHARE[period]
-  // Mock data only has month totals, so shorter periods are scaled from them.
-  const scale = (n: number) => Math.round(n * share)
-  const my = {
-    visits: scale(21),
-    target: scale(25),
-    replyMins: period === 'month' ? 8 : period === 'week' ? 9 : 7,
-  }
-  const pipeline = MY_PIPELINE.map(([stage, count]) => ({
-    stage,
-    count: scale(
-      stage === 'New lead' && contacted ? 0 : stage === 'Messaged' && contacted ? 13 : count,
-    ),
-  }))
-  const pipeMax = Math.max(...pipeline.map((p) => p.count)) || 1
+  const mine = LEADS.filter((l) => inPeriod(l, period))
+  const visits = mine.filter((l) => l.stage === 'Visit scheduled').length
+  const pipeline = STAGES.map((stage) => ({ stage, count: mine.filter((l) => l.stage === stage).length })).filter(
+    (p) => p.count > 0,
+  )
+  const pipeMax = Math.max(0, ...pipeline.map((p) => p.count)) || 1
 
-  const upcoming = TASKS.filter((t) => t.due === 'upcoming' && t.rep === 'Neha Shah').slice(0, 5)
+  const upcoming = TASKS.filter((t) => t.due === 'upcoming').slice(0, 5)
 
   return (
     <>
-      <PageHead title="Good afternoon, Neha" sub="Here's your day · Friday, 13 November · sample data">
+      <PageHead title={GREETING} sub={`Here's your day · ${TODAY}`}>
         <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
 
-      {!contacted ? (
+      {fresh && !contacted ? (
         <section
           aria-label="New lead to contact"
           className="flex flex-wrap items-center justify-between gap-3.5 rounded-2xl bg-rail px-5 py-[18px] text-white"
         >
           <div className="flex flex-col gap-1">
             <span className="text-xs font-semibold tracking-[0.04em] text-[#E5C8CF]">
-              NEW LEAD · JUST ASSIGNED TO YOU BY MANSI
+              NEW LEAD · {fresh.received.toUpperCase()}
             </span>
-            <span className="text-xl font-bold">Ishita Vyas · Sannjh bridal</span>
+            <span className="text-xl font-bold">
+              {fresh.name} · {fresh.collection}
+            </span>
             <span className="text-sm text-[#E7DDDF]">
-              Instant Form · Facebook · +91 97129 •••90 · wants a full bridal set, wedding in March
+              {fresh.source} · {fresh.phone} · {fresh.campaign}
             </span>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
-            <span className="rounded-[10px] bg-white/10 px-3 py-2.5 text-sm font-bold text-[#FFD2C9]">
-              Contact within 8 min
-            </span>
             <a
               href="#/lead"
               onClick={(e) => {
                 e.preventDefault()
+                OPEN_LEAD.id = fresh.id
                 go('lead')
               }}
               className="flex min-h-11 items-center rounded-[10px] border border-white/35 px-4 text-sm font-semibold text-white no-underline"
@@ -89,11 +80,11 @@ export default function SalesDashboard({
               type="button"
               onClick={() => {
                 setContacted(true)
-                setToast('Ishita moved to Messaged. Add the message you sent on her lead page.')
+                setToast(`Noted. Add the message you sent on ${fresh.name}'s lead page.`)
               }}
               className="min-h-11 cursor-pointer rounded-[10px] border-0 bg-white px-4 text-sm font-bold text-rail"
             >
-              I've messaged her
+              I've messaged them
             </button>
           </div>
         </section>
@@ -113,28 +104,15 @@ export default function SalesDashboard({
         </Card>
         <Stat
           label="Store visits today"
-          value="2"
-          note="Riya done · Kinjal at 4:00 PM"
+          value={String(VISITS.length)}
+          note={VISITS.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'}
           noteTone="soft"
         />
-        <Card className="flex flex-col gap-2">
-          <span className="text-[13px] font-medium text-ink-mute">
-            Visits {PERIOD_LABEL[period]}
-          </span>
-          <span className="text-[34px] font-bold tracking-[-0.02em]">
-            {my.visits}{' '}
-            <span className="text-base font-medium text-ink-mute">of {my.target} target</span>
-          </span>
-          <Bar width={barWidth(my.visits, my.target)} color="var(--color-teal)" />
-          <span className="text-[13px] text-ink-soft">
-            {Math.max(my.target - my.visits, 0)} more to reach your target
-          </span>
-        </Card>
         <Stat
-          label="Your first reply time"
-          value={`${my.replyMins} min`}
-          note={`Fastest in the team ${PERIOD_LABEL[period]}`}
-          noteTone="good"
+          label={`Visits scheduled ${PERIOD_LABEL[period]}`}
+          value={String(visits)}
+          note={`from ${mine.length} leads`}
+          noteTone="soft"
         />
       </section>
 
@@ -155,6 +133,9 @@ export default function SalesDashboard({
               </a>
             }
           />
+          {plan.length === 0 ? (
+            <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">No tasks due today.</p>
+          ) : null}
           {plan.map((t) => (
             <div
               key={t.id}
@@ -213,7 +194,7 @@ export default function SalesDashboard({
         <div className="flex min-w-0 flex-[2_1_320px] flex-col gap-4">
           <Card className="flex flex-col gap-2.5">
             <CardHead
-              title="My 98 leads this month"
+              title={`${mine.length} leads ${PERIOD_LABEL[period]}`}
               aside={
                 <a
                   href="#/leads"
@@ -227,6 +208,9 @@ export default function SalesDashboard({
                 </a>
               }
             />
+            {pipeline.length === 0 ? (
+              <p className="m-0 text-[13px] text-ink-mute">No leads {PERIOD_LABEL[period]}.</p>
+            ) : null}
             {pipeline.map((p) => (
               <div
                 key={p.stage}
@@ -255,6 +239,9 @@ export default function SalesDashboard({
                 </a>
               }
             />
+            {upcoming.length === 0 ? (
+              <p className="m-0 border-t border-line-soft py-2.5 text-[13px] text-ink-mute">Nothing booked.</p>
+            ) : null}
             {upcoming.map((u) => (
               <div key={u.id} className="flex items-center gap-3 border-t border-line-soft py-2.5">
                 <span className="w-[92px] shrink-0 text-xs font-semibold">{u.time}</span>

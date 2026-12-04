@@ -2,10 +2,9 @@ import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import { Card, PageHead, Segmented, Select } from '../components/ui'
-import { LEADS, TASKS } from '../data/mock'
+import { LEADS, SALESPEOPLE, TASKS, leadValues } from '../data/store'
 import {
   COLLECTIONS,
-  REPS,
   SOURCES,
   STAGES,
   TASK_CHIP,
@@ -13,8 +12,8 @@ import {
   type TaskType,
 } from '../data/types'
 
-/** "Today" in the sample data: Fri 13 Nov 2026. The calendar opens on this month. */
-const TODAY = new Date(2026, 10, 13)
+const NOW = new Date()
+const TODAY = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate())
 
 /** Local YYYY-MM-DD. Not toISOString(), which shifts to UTC and moves the
  *  date for anyone east of Greenwich. */
@@ -31,12 +30,12 @@ function weekStart(d: Date) {
 }
 
 /** Which date a task sits on. Upcoming tasks carry the day-of-month in their
- *  time string ("Sat 14 · 12:00 PM"); everything else is due today. All sample
- *  data is November 2026. */
+ *  time string ("Sat 14 · 12:00 PM"); everything else is due today. The day is
+ *  taken as this month. */
 function dateOf(t: Task): string {
   if (t.due !== 'upcoming') return iso(TODAY)
   const n = Number(t.time.match(/\d+/)?.[0])
-  return Number.isFinite(n) ? iso(new Date(2026, 10, n)) : iso(TODAY)
+  return Number.isFinite(n) ? iso(new Date(TODAY.getFullYear(), TODAY.getMonth(), n)) : iso(TODAY)
 }
 
 const timeOf = (t: Task) => (t.due === 'upcoming' ? t.time.split('· ')[1] ?? t.time : t.time)
@@ -52,20 +51,8 @@ function minutesOf(t: Task) {
 /** Compact "11 AM" / "12:30 PM" — the month cells and the agenda rail drop ":00". */
 const shortTime = (t: Task) => timeOf(t).replace(':00', '')
 
-const CAMPAIGN_NAMES = [
-  'Sannjh Bridal – Lead Form',
-  'Uphaar Gifting – Messenger',
-  'Regalia – Instagram DM',
-  'Moksha Temple Decor – Lead Form',
-  'New Traffic Campaign',
-  'No campaign',
-]
-
-const AD_SETS = [
-  'Brides-to-be 22–32 · Ahmedabad',
-  'Lookalike 1% – past buyers',
-  'Festive gifting · Gujarat',
-]
+const CAMPAIGN_NAMES = leadValues('campaign')
+const AD_SETS = leadValues('adset')
 
 /** The coloured legend above the grid. Each entry switches one band of the
  *  calendar on or off; "New leads count" is the grey per-day total, not a task
@@ -79,11 +66,11 @@ const LAYERS: { id: string; label: string; dot: string; type?: TaskType }[] = [
   { id: 'leads', label: 'New leads count', dot: '#5B6676' },
 ]
 
-/** Per-day new-lead counts for November 2026, as the month grid shows them.
- *  Keyed by day of month; days left out had none. */
-const NEW_LEADS: Record<number, number> = {
-  1: 20, 2: 26, 3: 31, 4: 27, 5: 30, 6: 34, 7: 26, 8: 19,
-  9: 27, 10: 25, 11: 23, 12: 34, 13: 18, 14: 29, 15: 22,
+/** Per-day new-lead counts, keyed by local YYYY-MM-DD; days left out had none. */
+const NEW_LEADS = new Map<string, number>()
+for (const l of LEADS) {
+  const k = iso(new Date(l.created))
+  NEW_LEADS.set(k, (NEW_LEADS.get(k) ?? 0) + 1)
 }
 
 const MONTH_FMT = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' })
@@ -119,7 +106,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
   const showLeads = !off.leads
 
   /** Every task that passes the legend and the filter row. The lead-side
-   *  filters only narrow tasks whose lead is in the sample book; a task for a
+   *  filters only narrow tasks whose lead is in the CRM; a task for a
    *  lead we do not hold stays visible rather than vanishing silently. */
   const items = useMemo(() => {
     const hidden = new Set(
@@ -181,7 +168,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
   const agenda = byDay.get(selected) ?? []
   const selDate = new Date(`${selected}T00:00:00`)
   const isToday = selected === iso(TODAY)
-  const selLeads = showLeads && selDate.getMonth() === 10 ? NEW_LEADS[selDate.getDate()] : undefined
+  const selLeads = showLeads ? NEW_LEADS.get(selected) : undefined
 
   const step = (n: number) =>
     setCursor((d) =>
@@ -286,7 +273,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
           <Select label="Source" value={f.source} options={['All', ...SOURCES]} onChange={set('source')} />
           <Select label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
           <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
-          <Select label="Salesperson" value={f.rep} options={['All', ...Object.keys(REPS)]} onChange={set('rep')} />
+          <Select label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} onChange={set('rep')} />
           <Select label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
         </div>
       </Card>
@@ -318,7 +305,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
                 const extra = dayItems.length - shown.length
                 const today = key === iso(TODAY)
                 const inMonth = view === 'month' ? d.getMonth() === cursor.getMonth() : true
-                const leads = inMonth && d.getMonth() === 10 ? NEW_LEADS[d.getDate()] : undefined
+                const leads = inMonth ? NEW_LEADS.get(key) : undefined
                 const weekend = d.getDay() === 0 || d.getDay() === 6
                 return (
                   <button
@@ -446,7 +433,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
       </div>
 
       <p className="m-0 text-xs text-ink-mute">
-        {rangeItems.length} booked · {visits} store visits · sample data
+        {rangeItems.length} booked · {visits} store visits
       </p>
     </>
   )

@@ -1,23 +1,13 @@
 import { useMemo, useState } from 'react'
 import { Card, PageHead, Pill, Select, Toast } from '../components/ui'
 import { IconSync } from '../components/icons'
-import { LEADS } from '../data/mock'
-import { COLLECTIONS, REPS, SOURCES, STAGES } from '../data/types'
+import { ImportLeads } from '../components/LeadIO'
+import { EXPORT_COLUMNS, LEADS, SALESPEOPLE, inPeriod, leadRow, leadValues, type Period } from '../data/store'
+import { COLLECTIONS, SOURCES, STAGES, type Stage } from '../data/types'
+import { download } from '../lib/sheet'
 
-const CAMPAIGN_NAMES = [
-  'Sannjh Bridal – Lead Form',
-  'Uphaar Gifting – Messenger',
-  'Regalia – Instagram DM',
-  'Moksha Temple Decor – Lead Form',
-  'New Traffic Campaign',
-  'No campaign',
-]
-
-const AD_SETS = [
-  'Brides-to-be 22–32 · Ahmedabad',
-  'Lookalike 1% – past buyers',
-  'Festive gifting · Gujarat',
-]
+const CAMPAIGN_NAMES = leadValues('campaign')
+const AD_SETS = leadValues('adset')
 
 /** What the nightly backup copies into the sheet. Everything but the full
  *  activity log is on by default — that one is large and rarely read back. */
@@ -36,56 +26,24 @@ const SHEET_LAYOUTS = [
   { id: 'rep', label: 'One tab per salesperson' },
 ]
 
-/** The columns of the file being imported, and which CRM field each one lands
- *  in. Sample data: a real upload would read these headers off the file. */
-const IMPORT_COLUMNS = [
-  { column: 'Customer Name', field: 'Full name' },
-  { column: 'Mobile', field: 'Phone' },
-  { column: 'Insta ID', field: 'Instagram handle' },
-  { column: 'Interested Item', field: 'Collection (matched by name)' },
-  { column: 'Remarks', field: 'Note' },
-]
-
-const CRM_FIELDS = [
-  'Full name',
-  'Phone',
-  'Instagram handle',
-  'Collection (matched by name)',
-  'Note',
-  'Source',
-  'Salesperson',
-  'Stage',
-  'Skip this column',
-]
+const DATE: Record<string, Period> = { Today: 'today', 'This week': 'week', 'This month': 'month', Everything: 'all' }
 
 /** Everything that has happened to the data: backups, exports, imports. */
-const HISTORY = [
-  { when: 'Today, 11:45 AM', what: 'Automatic backup', detail: '342 leads, 118 tasks, 61 visits → Selverra CRM Backup', by: 'System', ok: true },
-  { when: 'Today, 10:12 AM', what: 'Export', detail: 'Sannjh Bridal – Lead Form · 138 leads · Excel', by: 'Mansi Joshi', ok: true },
-  { when: 'Yesterday, 6:30 PM', what: 'Import', detail: 'exhibition-oct.xlsx · 48 rows: 45 added, 3 duplicates skipped', by: 'Owner', ok: true },
-  { when: '11 Nov, 9:20 PM', what: 'Automatic backup', detail: 'Retried after Google sign-in was renewed', by: 'System', ok: true },
-  { when: '11 Nov, 9:00 PM', what: 'Automatic backup', detail: 'Google sign-in had expired. Owner was alerted.', by: 'System', ok: false },
-]
+const HISTORY: { when: string; what: string; detail: string; by: string; ok: boolean }[] = []
 
-const IMPORT_FILE = { name: 'exhibition-nov.xlsx', rows: 48, dupes: 3 }
-
-export default function SyncData() {
+export default function SyncData({ moved }: { moved: Record<string, Stage> }) {
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
   const [history, setHistory] = useState(HISTORY)
-  const [lastBackup, setLastBackup] = useState('Today, 11:45 AM')
+  const [lastBackup, setLastBackup] = useState('Never')
   const [auto, setAuto] = useState(true)
   const [often, setOften] = useState('Every change, within a minute')
   const [parts, setParts] = useState(() =>
     Object.fromEntries(BACKUP_PARTS.map((p) => [p.id, p.on])),
   )
   const [layout, setLayout] = useState('campaign')
-  const [mapping, setMapping] = useState(() =>
-    Object.fromEntries(IMPORT_COLUMNS.map((c) => [c.column, c.field])),
-  )
-  const [imp, setImp] = useState({ campaign: 'No campaign', source: 'Exhibition', assign: 'Share equally in Sales team', dupes: 'Skip that row' })
   const [f, setF] = useState({
-    campaign: 'Sannjh Bridal – Lead Form',
+    campaign: 'All campaigns',
     adset: 'All ad sets',
     date: 'This month',
     source: 'All sources',
@@ -94,17 +52,16 @@ export default function SyncData() {
     rep: 'Everyone',
     collection: 'All collections',
   })
-  const [format, setFormat] = useState('Excel (.xlsx)')
+  const [format, setFormat] = useState<'Excel (.xlsx)' | 'CSV'>('Excel (.xlsx)')
 
   const set = (k: keyof typeof f) => (v: string) => setF((p) => ({ ...p, [k]: v }))
-  const setImport = (k: keyof typeof imp) => (v: string) => setImp((p) => ({ ...p, [k]: v }))
 
-  /** How many leads the chosen export filters match. The sample book is small,
-   *  so the campaign count is scaled to the real campaign total the rest of the
-   *  app reports. */
-  const matched = useMemo(() => {
-    const rows = LEADS.filter(
+  /** The leads the chosen export filters match. */
+  const matching = useMemo(
+    () =>
+      LEADS.map((l) => (moved[l.id] ? { ...l, stage: moved[l.id] } : l)).filter(
       (l) =>
+        inPeriod(l, DATE[f.date] ?? 'all') &&
         (f.campaign === 'All campaigns' || l.campaign === f.campaign) &&
         (f.adset === 'All ad sets' || l.adset === f.adset) &&
         (f.source === 'All sources' || l.source === f.source) &&
@@ -112,17 +69,23 @@ export default function SyncData() {
         (f.status === 'All' || l.status === f.status) &&
         (f.rep === 'Everyone' || l.rep === f.rep) &&
         (f.collection === 'All collections' || l.collection === f.collection),
-    )
-    const narrowed = Object.entries(f).some(
-      ([k, v]) => k !== 'date' && !v.startsWith('All') && v !== 'Everyone',
-    )
-    return narrowed && f.campaign === 'Sannjh Bridal – Lead Form' ? 138 : rows.length
-  }, [f])
+      ),
+    [f, moved],
+  )
+  const matched = matching.length
+  const log = (what: string, detail: string, note: string) => {
+    setHistory((h) => [{ when: `Today, ${new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`, what, detail, by: 'Owner', ok: true }, ...h])
+    setToast(note)
+  }
+  const exportNow = () => {
+    const csv = format === 'CSV'
+    download([EXPORT_COLUMNS, ...matching.map((l) => leadRow(l, moved))], `leads-${new Date().toISOString().slice(0, 10)}`, csv ? 'csv' : 'xlsx')
+    log('Export', `${f.campaign} · ${f.date} · ${matched} leads · ${format}`, `Downloaded ${matched} leads as ${csv ? 'CSV' : 'Excel'}.`)
+  }
 
   const run = (note: string, what: string, detail: string) => {
     setBusy(true)
-    // Sample data: the backup/export/import is simulated so the screen can be
-    // driven without a Google account.
+    // ponytail: export is simulated (no file is written); build a CSV download when needed.
     window.setTimeout(() => {
       setBusy(false)
       if (what === 'Automatic backup') setLastBackup('Just now')
@@ -143,15 +106,10 @@ export default function SyncData() {
           <div>
             <h2 className="m-0 flex flex-wrap items-center gap-2 text-[15px] font-bold">
               Google Sheets backup
-              <Pill tone="bg-[#DCF5E3] text-good">Connected · auto backup on</Pill>
+              <Pill tone="bg-[#EFEEED] text-[#52504D]">Not connected</Pill>
             </h2>
-            <p className="mt-1.5 mb-0 text-[13px] text-ink-soft">
-              Sheet: <strong className="font-semibold">Selverra CRM Backup</strong> · Google
-              account: [connected account]
-            </p>
-            <p className="mt-1 mb-0 text-xs text-ink-mute">
-              Last backup: {lastBackup} · 342 leads, 118 tasks, 61 visits
-            </p>
+            <p className="mt-1.5 mb-0 text-[13px] text-ink-soft">No Google Sheet is connected yet.</p>
+            <p className="mt-1 mb-0 text-xs text-ink-mute">Last backup: {lastBackup}</p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <a
@@ -164,14 +122,8 @@ export default function SyncData() {
             </a>
             <button
               type="button"
-              disabled={busy}
-              onClick={() =>
-                run(
-                  'Backup finished. The sheet is up to date.',
-                  'Automatic backup',
-                  '342 leads, 118 tasks, 61 visits → Selverra CRM Backup',
-                )
-              }
+              disabled
+              onClick={() => run('Backup finished. The sheet is up to date.', 'Automatic backup', '')}
               className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-wait disabled:opacity-60"
             >
               <IconSync />
@@ -265,12 +217,12 @@ export default function SyncData() {
             <Select label="Source" value={f.source} options={['All sources', ...SOURCES]} wide onChange={set('source')} />
             <Select label="Stage" value={f.stage} options={['All stages', ...STAGES]} wide onChange={set('stage')} />
             <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} wide onChange={set('status')} />
-            <Select label="Salesperson" value={f.rep} options={['Everyone', ...Object.keys(REPS)]} wide onChange={set('rep')} />
+            <Select label="Salesperson" value={f.rep} options={['Everyone', ...SALESPEOPLE]} wide onChange={set('rep')} />
             <Select label="Collection" value={f.collection} options={['All collections', ...COLLECTIONS]} wide onChange={set('collection')} />
           </div>
 
           <div role="group" aria-label="File format" className="flex flex-wrap gap-2">
-            {['Excel (.xlsx)', 'CSV', 'New Google Sheet'].map((o) => {
+            {(['Excel (.xlsx)', 'CSV'] as const).map((o) => {
               const on = o === format
               return (
                 <button
@@ -295,15 +247,9 @@ export default function SyncData() {
             </p>
             <button
               type="button"
-              disabled={busy}
-              onClick={() =>
-                run(
-                  `Export started. ${matched} leads as ${format}.`,
-                  'Export',
-                  `${f.campaign} · ${matched} leads · ${format}`,
-                )
-              }
-              className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-wait disabled:opacity-60"
+              disabled={!matched}
+              onClick={exportNow}
+              className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
             >
               Export {matched} leads
             </button>
@@ -318,91 +264,7 @@ export default function SyncData() {
             </p>
           </header>
 
-          <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-[#DCD5D1] bg-well/60 px-4 py-4 text-center">
-            <p className="m-0 text-[13px]">
-              <strong className="font-semibold text-plum">{IMPORT_FILE.name}</strong> ·{' '}
-              {IMPORT_FILE.rows} rows
-            </p>
-            <label className="flex cursor-pointer flex-col items-center gap-1.5 text-xs text-ink-mute">
-              Choose another file
-              <input
-                type="file"
-                accept=".csv,.xlsx"
-                className="max-w-[220px] cursor-pointer text-xs file:mr-2 file:cursor-pointer file:rounded-md file:border file:border-line file:bg-surface file:px-2 file:py-1 file:text-xs file:font-semibold file:text-ink"
-              />
-            </label>
-          </div>
-
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[280px] border-collapse text-[13px]">
-              <thead>
-                <tr className="bg-well text-left text-ink-mute">
-                  <th scope="col" className="rounded-l-lg px-3 py-2 font-medium">Column in your file</th>
-                  <th scope="col" className="rounded-r-lg px-3 py-2 font-medium">Goes into CRM field</th>
-                </tr>
-              </thead>
-              <tbody>
-                {IMPORT_COLUMNS.map((c) => (
-                  <tr key={c.column} className="border-t border-line-soft">
-                    <td className="px-3 py-2 font-medium text-plum">{c.column}</td>
-                    <td className="px-3 py-2">
-                      <label>
-                        <span className="sr-only">CRM field for {c.column}</span>
-                        <select
-                          value={mapping[c.column]}
-                          onChange={(e) =>
-                            setMapping((m) => ({ ...m, [c.column]: e.target.value }))
-                          }
-                          className="min-h-9 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
-                        >
-                          {CRM_FIELDS.map((o) => (
-                            <option key={o}>{o}</option>
-                          ))}
-                        </select>
-                      </label>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-
-          <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(150px,1fr))]">
-            <Select label="Campaign" value={imp.campaign} options={['No campaign', ...CAMPAIGN_NAMES]} wide onChange={setImport('campaign')} />
-            <Select label="Source" value={imp.source} options={['Exhibition', ...SOURCES]} wide onChange={setImport('source')} />
-            <Select
-              label="Assign to"
-              value={imp.assign}
-              options={['Share equally in Sales team', 'Leave unassigned', ...Object.keys(REPS)]}
-              wide onChange={setImport('assign')}
-            />
-            <Select
-              label="Same phone already in CRM"
-              value={imp.dupes}
-              options={['Skip that row', 'Update the existing lead', 'Add anyway as a new lead']}
-              wide onChange={setImport('dupes')}
-            />
-          </div>
-
-          <div className="mt-auto flex flex-wrap items-center justify-between gap-3 pt-1">
-            <p className="m-0 text-xs text-ink-mute">
-              {IMPORT_FILE.rows - IMPORT_FILE.dupes} new · {IMPORT_FILE.dupes} already in the CRM
-            </p>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() =>
-                run(
-                  `${IMPORT_FILE.rows - IMPORT_FILE.dupes} leads imported.`,
-                  'Import',
-                  `${IMPORT_FILE.name} · ${IMPORT_FILE.rows} rows: ${IMPORT_FILE.rows - IMPORT_FILE.dupes} added, ${IMPORT_FILE.dupes} duplicates skipped`,
-                )
-              }
-              className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-wait disabled:opacity-60"
-            >
-              Import {IMPORT_FILE.rows - IMPORT_FILE.dupes} leads
-            </button>
-          </div>
+          <ImportLeads onDone={(note) => log('Import', note, note)} />
         </Card>
       </div>
 
@@ -420,6 +282,13 @@ export default function SyncData() {
               </tr>
             </thead>
             <tbody>
+              {history.length === 0 ? (
+                <tr className="border-t border-line-soft">
+                  <td colSpan={5} className="px-5 py-4 text-center text-ink-mute">
+                    No backups, exports or imports yet.
+                  </td>
+                </tr>
+              ) : null}
               {history.map((h, i) => (
                 <tr key={i} className="border-t border-line-soft">
                   <td className="px-5 py-3 whitespace-nowrap font-medium text-plum">{h.when}</td>

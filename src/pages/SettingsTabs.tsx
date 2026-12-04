@@ -1,7 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Avatar, Card, Pill, Toast } from '../components/ui'
-import { LEADS, STAGE_TOTALS, SYNC, TEAMS } from '../data/mock'
-import { COLLECTIONS, REPS, STAGES, STAGE_COLOR, type Stage } from '../data/types'
+import { LEADS, SALESPEOPLE, SYNC, TEAMS } from '../data/store'
+import { COLLECTIONS, STAGES, avatar, STAGE_COLOR, type Stage } from '../data/types'
 
 const SELECT =
   'min-h-10 rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
@@ -81,7 +81,7 @@ const FOLLOW_OPTIONS = ['No task', 'Within 15 minutes', 'Within 1 hour', 'Next d
 
 export function PipelineStages() {
   const [rows, setRows] = useState<StageRow[]>(
-    STAGES.map((s) => ({ id: s, name: s, color: STAGE_COLOR[s], kind: KIND_OF(s), followUp: FOLLOW_UP[s] ?? 'No task', leads: STAGE_TOTALS[s] })),
+    STAGES.map((s) => ({ id: s, name: s, color: STAGE_COLOR[s], kind: KIND_OF(s), followUp: FOLLOW_UP[s] ?? 'No task', leads: LEADS.filter((l) => l.stage === s).length })),
   )
   const set = (id: string, patch: Partial<StageRow>) => setRows((all) => all.map((r) => (r.id === id ? { ...r, ...patch } : r)))
   const move = (i: number, d: number) =>
@@ -188,13 +188,13 @@ const METHODS = [
 ] as const
 type Method = (typeof METHODS)[number]['id']
 
-const SALES = Object.keys(REPS).filter((r) => r !== 'Unassigned')
+const SALES = SALESPEOPLE
 const teamOf = (rep: string) => TEAMS.find((t) => t.members.includes(rep))?.name ?? '—'
 
 export function LeadAssignment() {
   const [method, setMethod] = useState<Method>('team')
   const [pool, setPool] = useState(() =>
-    SALES.map((rep) => ({ rep, on: rep !== 'Ravi Mehta', cap: rep === 'Neha Shah' ? '20' : '15', today: LEADS.filter((l) => l.rep === rep && l.when === 'today').length })),
+    SALES.map((rep) => ({ rep, on: true, cap: '15', today: LEADS.filter((l) => l.rep === rep && l.when === 'today').length })),
   )
   const [reassignAfter, setReassignAfter] = useState('1 hour')
   const [offHours, setOffHours] = useState('Hold until 10:00 AM')
@@ -228,6 +228,9 @@ export function LeadAssignment() {
             <p className="mt-0.5 mb-0 text-[13px] text-ink-mute">
               Switch someone off for leave or training. When everyone hits their daily limit, extra leads go to the team manager.
             </p>
+            {pool.length === 0 ? (
+              <p className="mt-2 mb-0 text-[13px] text-ink-mute">No salespeople yet. Add them under People.</p>
+            ) : null}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[620px] border-collapse text-[13px]">
@@ -242,7 +245,7 @@ export function LeadAssignment() {
               </thead>
               <tbody>
                 {pool.map((p) => {
-                  const [initials, bg] = REPS[p.rep]
+                  const [initials, bg] = avatar(p.rep)
                   const upd = (patch: Partial<typeof p>) => setPool((all) => all.map((x) => (x.rep === p.rep ? { ...x, ...patch } : x)))
                   return (
                     <tr key={p.rep} className="border-t border-line-soft">
@@ -428,25 +431,22 @@ const CONNECTIONS: Conn[] = [
     id: 'meta',
     name: 'Meta ad account',
     what: 'Pulls leads from Instant Forms, Messenger and Instagram DMs, plus campaign spend and results.',
-    status: unmapped ? 'Needs attention' : 'Connected',
-    details: [
-      ['Account', SYNC.account],
-      ['Pages', SYNC.pages.join(', ')],
-      ['Lead forms', `${SYNC.forms.length} found · ${unmapped} not linked to a collection`],
-      ['Last sync', `${SYNC.lastSync} · next ${SYNC.nextSync}`],
-      ['Connected by', 'Hardik Shah · token renews 2 Jan 2027'],
-    ],
+    status: !SYNC.live ? 'Not connected' : unmapped ? 'Needs attention' : 'Connected',
+    details: SYNC.live
+      ? [
+          ['Account', SYNC.account],
+          ['Pages', SYNC.pages.join(', ') || '—'],
+          ['Lead forms', `${SYNC.forms.length} found · ${unmapped} not linked to a collection`],
+          ['Last sync', `${SYNC.lastSync} · next ${SYNC.nextSync}`],
+        ]
+      : [],
   },
   {
     id: 'sheet',
     name: 'Google Sheet backup',
     what: 'Every lead and every change is copied to a Google Sheet, including deleted leads.',
-    status: 'Connected',
-    details: [
-      ['Sheet', 'Selverra CRM backup · 2026'],
-      ['Google account', 'hardik@selverra.example'],
-      ['Last copy', 'Today, 10:31 AM · 5,214 rows'],
-    ],
+    status: 'Not connected',
+    details: [],
   },
   {
     id: 'whatsapp',

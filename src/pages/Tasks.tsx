@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import type { Route } from '../components/Shell'
 import { Avatar, Card, PageHead, Select } from '../components/ui'
-import { TASKS } from '../data/mock'
-import { LEADS } from '../data/mock'
-import { REPS, TASK_CHIP, type Task } from '../data/types'
+import { TASKS } from '../data/store'
+import { LEADS } from '../data/store'
+import { SALESPEOPLE } from '../data/store'
+import { TASK_CHIP, avatar, type Task } from '../data/types'
 
 type Tab = 'overdue' | 'today' | 'upcoming' | 'done'
 
@@ -40,7 +41,7 @@ const AUTO_GROUPS: { group: string; rules: { title: string; sub: string }[] }[] 
 const AUTO_RULES = AUTO_GROUPS.flatMap((g) => g.rules)
 
 export default function Tasks({ go }: { go: (r: Route) => void }) {
-  const [whose, setWhose] = useState('Neha Shah')
+  const [whose, setWhose] = useState('Everyone')
   const [tab, setTab] = useState<Tab>('today')
   const [done, setDone] = useState<Record<string, boolean>>(
     Object.fromEntries(TASKS.filter((t) => t.done).map((t) => [t.id, true])),
@@ -51,9 +52,9 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
   const [form, setForm] = useState({
     lead: '',
     type: 'Call',
-    date: '2026-11-13',
+    date: new Date().toLocaleDateString('en-CA'),
     time: '16:00',
-    rep: 'Neha Shah',
+    rep: SALESPEOPLE[0] ?? '',
     priority: 'Normal',
     note: '',
   })
@@ -78,7 +79,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
         <Select
           label="Whose tasks"
           value={whose}
-          options={['Everyone', ...Object.keys(REPS).filter((r) => r !== 'Unassigned')]}
+          options={['Everyone', ...SALESPEOPLE]}
           onChange={setWhose}
         />
       </PageHead>
@@ -126,7 +127,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             ) : (
               rows.map((t, i) => {
                 const isDone = !!done[t.id]
-                const [initials, bg] = REPS[t.rep] ?? REPS.Unassigned
+                const [initials, bg] = avatar(t.rep)
                 return (
                   <div
                     key={t.id}
@@ -252,7 +253,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
                 wide
                 label="Assign to"
                 value={form.rep}
-                options={Object.keys(REPS).filter((r) => r !== 'Unassigned')}
+                options={SALESPEOPLE}
                 onChange={(v) => setForm({ ...form, rep: v })}
               />
               <Select

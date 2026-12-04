@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Route } from '../components/Shell'
 import { Card, PageHead, Segmented, Select, StatusPill } from '../components/ui'
-import { CAMPAIGNS } from '../data/mock'
+import { CAMPAIGNS, OPEN_CAMPAIGN, SYNC } from '../data/store'
 import type { Campaign } from '../data/types'
 import { inr, num, pct } from '../lib/format'
 
@@ -13,7 +13,7 @@ const isLeadCampaign = (c: Campaign) => c.leads !== null
 export default function Campaigns({ go }: { go: (r: Route) => void }) {
   const [tab, setTab] = useState<Tab>('active')
   const [kind, setKind] = useState<Kind>('all')
-  const [date, setDate] = useState('This month (1–13 Nov)')
+  const [date, setDate] = useState('This month')
 
   const rows = CAMPAIGNS.filter(
     (c) =>
@@ -48,11 +48,11 @@ export default function Campaigns({ go }: { go: (r: Route) => void }) {
 
   return (
     <>
-      <PageHead title="Campaigns" sub="Synced from Meta every hour · last sync 10:30 AM · sample data">
+      <PageHead title="Campaigns" sub={SYNC.live ? `Live from Meta · last sync ${SYNC.lastSync}` : 'Not connected to Meta'}>
         <Select
           label="Date"
           value={date}
-          options={['This month (1–13 Nov)', 'Today', 'This week', 'Last month']}
+          options={['This month', 'Today', 'This week', 'Last month']}
           onChange={setDate}
         />
       </PageHead>
@@ -93,6 +93,13 @@ export default function Campaigns({ go }: { go: (r: Route) => void }) {
         />
       </div>
 
+      {rows.length === 0 ? (
+        <Card>
+          <p className="m-0 text-center text-sm text-ink-mute">
+            {SYNC.live ? 'No campaigns match.' : 'Connect Meta in .env to see campaigns.'}
+          </p>
+        </Card>
+      ) : null}
       {rows.map((c) => {
         const lead = isLeadCampaign(c)
         const muted = 'font-medium text-[#8A817C]'
@@ -133,6 +140,7 @@ export default function Campaigns({ go }: { go: (r: Route) => void }) {
                     href="#/campaign"
                     onClick={(e) => {
                       e.preventDefault()
+                      OPEN_CAMPAIGN.id = c.id
                       go('campaign')
                     }}
                     className="text-base font-semibold text-ink no-underline"

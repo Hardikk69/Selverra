@@ -75,7 +75,7 @@ export default function App() {
       case 'calendar':
         return <Calendar go={go} />
       case 'sync':
-        return <SyncData />
+        return <SyncData moved={moved} />
       case 'settings':
         return <Settings go={go} />
       default:

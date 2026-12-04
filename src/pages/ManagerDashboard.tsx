@@ -3,8 +3,8 @@ import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat } from '../components/ui'
 import type { Period } from '../components/ui'
-import { PERIOD_LABEL, PERIOD_SHARE, TASKS, TEAM, VISITS } from '../data/mock'
-import { REPS, type Role } from '../data/types'
+import { LEADS, OPEN_LEAD, PERIOD_LABEL, TASKS, TEAM, VISITS, inPeriod } from '../data/store'
+import { avatar, type Role } from '../data/types'
 import { barWidth, inr } from '../lib/format'
 
 export default function ManagerDashboard({
@@ -16,32 +16,22 @@ export default function ManagerDashboard({
   setRole: (r: Role) => void
   go: (r: Route) => void
 }) {
-  const [period, setPeriod] = useState<Period>('month')
-  const share = PERIOD_SHARE[period]
-  // Mock data only has month totals, so shorter periods are scaled from them.
-  const scale = (n: number) => Math.round(n * share)
-  const team = TEAM.map((t) => ({
-    ...t,
-    leads: scale(t.leads),
-    visits: scale(t.visits),
-    target: scale(t.target),
-    won: scale(t.won),
-    value: scale(t.value),
-    late: scale(t.late),
-  }))
-  const totalLeads = team.reduce((a, t) => a + t.leads, 0)
+  const [period, setPeriod] = useState<Period>('all')
+  const team = TEAM
+  const totalLeads = LEADS.filter((l) => inPeriod(l, period)).length
   const totalVisits = team.reduce((a, t) => a + t.visits, 0)
   const totalWon = team.reduce((a, t) => a + t.won, 0)
   const totalValue = team.reduce((a, t) => a + t.value, 0)
   const totalLate = team.reduce((a, t) => a + t.late, 0)
   const maxLeads = Math.max(...team.map((t) => t.leads)) || 1
 
-  const unassigned = ['Ishita Vyas', 'Aarav Desai']
+  const unassigned = LEADS.filter((l) => l.rep === 'Unassigned')
   const overdue = TASKS.filter((t) => t.due === 'overdue')
+  const slowest = [...team].sort((a, b) => b.replyMins - a.replyMins)[0]
 
   return (
     <>
-      <PageHead title="Team dashboard" sub="Mansi Shah · Bridal and Gifting · November, sample data">
+      <PageHead title="Team dashboard" sub="Your team">
         <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
@@ -57,16 +47,18 @@ export default function ManagerDashboard({
         <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
           {totalLate} follow-ups overdue across the team
         </a>
-        <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
-          Ravi is 41 min on first reply — slowest
-        </a>
+        {slowest ? (
+          <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
+            {slowest.rep} is {slowest.replyMins} min on first reply — slowest
+          </a>
+        ) : null}
       </section>
 
       <section
         aria-label="Team numbers"
         className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]"
       >
-        <Stat label={`Leads ${PERIOD_LABEL[period]}`} value={totalLeads} note="across 4 salespeople" />
+        <Stat label={`Leads ${PERIOD_LABEL[period]}`} value={totalLeads} note={`across ${team.length} salespeople`} />
         <Stat
           label="Visits scheduled"
           value={totalVisits}
@@ -74,7 +66,7 @@ export default function ManagerDashboard({
           noteTone="soft"
         />
         <Stat label="Purchased" value={totalWon} note={inr(totalValue) + ' sales value'} noteTone="good" />
-        <Stat label="Overdue follow-ups" value={totalLate} note="3 are older than a day" noteTone="bad" />
+        <Stat label="Overdue follow-ups" value={totalLate} note="across the team" noteTone="bad" />
       </section>
 
       <Card className="flex flex-col gap-0">
@@ -94,7 +86,7 @@ export default function ManagerDashboard({
             </thead>
             <tbody>
               {team.map((t) => {
-                const [initials, bg] = REPS[t.rep]
+                const [initials, bg] = avatar(t.rep)
                 const slow = t.replyMins > 20
                 return (
                   <tr key={t.rep} className="border-t border-line-soft">
@@ -132,29 +124,36 @@ export default function ManagerDashboard({
               })}
             </tbody>
           </table>
+          {team.length === 0 ? (
+            <p className="m-0 px-5 py-6 text-center text-sm text-ink-mute">
+              No salespeople yet. Add them in Settings → People.
+            </p>
+          ) : null}
         </div>
       </Card>
 
       <section className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(380px,1fr))]">
         <Card className="flex flex-col gap-3">
           <CardHead title="Waiting to be assigned" aside={`${unassigned.length} leads`} />
-          {unassigned.map((name) => (
-            <div key={name} className="flex items-center gap-3 border-t border-line-soft py-3">
+          {unassigned.length === 0 ? (
+            <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">Every lead has a salesperson.</p>
+          ) : null}
+          {unassigned.slice(0, 8).map((l) => (
+            <div key={l.id} className="flex items-center gap-3 border-t border-line-soft py-3">
               <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                 <a
                   href="#/lead"
                   onClick={(e) => {
                     e.preventDefault()
+                    OPEN_LEAD.id = l.id
                     go('lead')
                   }}
                   className="text-sm font-semibold text-ink no-underline"
                 >
-                  {name}
+                  {l.name}
                 </a>
                 <span className="text-[13px] text-ink-mute">
-                  {name === 'Ishita Vyas'
-                    ? 'Sannjh · Instant Form · waiting 1 hr'
-                    : 'Regalia · Instagram DM · waiting 2 hrs'}
+                  {l.collection} · {l.source} · {l.received}
                 </span>
               </div>
               <button
@@ -170,6 +169,9 @@ export default function ManagerDashboard({
 
         <Card className="flex flex-col gap-3">
           <CardHead title="Overdue across the team" aside={`${overdue.length} tasks`} />
+          {overdue.length === 0 ? (
+            <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">Nothing overdue.</p>
+          ) : null}
           {overdue.map((t) => (
             <div key={t.id} className="flex items-center gap-3 border-t border-line-soft py-3">
               <span className="w-[72px] shrink-0 text-[13px] font-semibold text-bad">{t.time}</span>
@@ -186,6 +188,9 @@ export default function ManagerDashboard({
 
       <Card className="flex flex-col gap-3">
         <CardHead title="Today's store visits" aside={`${VISITS.length} scheduled`} />
+        {VISITS.length === 0 ? (
+          <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">No visits booked today.</p>
+        ) : null}
         {VISITS.map((v) => (
           <div key={v.name} className="flex items-center gap-3.5 border-t border-line-soft py-3">
             <span className="w-[72px] shrink-0 text-sm font-semibold">{v.time}</span>

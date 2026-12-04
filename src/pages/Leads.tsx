@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useReducer, useState } from 'react'
 import type { Route } from '../components/Shell'
 import {
   IconExport,
@@ -7,13 +7,16 @@ import {
   IconList,
   IconPlus,
   IconSearch,
+  SourceLogo,
 } from '../components/icons'
-import { Avatar, Card, PageHead, Pill, Select } from '../components/ui'
-import { LEADS, STAGE_TOTALS } from '../data/mock'
+import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
+import { AiBadge, Avatar, Card, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
+import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
+import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, leadValues, matchesFilters, type LeadFilters } from '../data/store'
 import {
   COLLECTIONS,
-  REPS,
   SOURCES,
+  avatar,
   STAGES,
   STAGE_COLOR,
   TEMP_PILL,
@@ -21,87 +24,70 @@ import {
   type Stage,
 } from '../data/types'
 
-const CAMPAIGN_NAMES = [
-  'Sannjh Bridal – Lead Form',
-  'Uphaar Gifting – Messenger',
-  'Regalia – Instagram DM',
-  'Moksha Temple Decor – Lead Form',
-  'New Traffic Campaign',
-  'No campaign',
-]
-
-const AD_SETS = [
-  'Brides-to-be 22–32 · Ahmedabad',
-  'Lookalike 1% – past buyers',
-  'Festive gifting · Gujarat',
-]
+const CAMPAIGN_NAMES = leadValues('campaign')
+const AD_SETS = leadValues('adset')
 
 /** The quick chips above the dropdowns. Each one is a saved slice of the filters. */
-const QUICK: { id: string; label: string; match?: (l: Lead) => boolean }[] = [
+const QUICK: { id: string; label: string; set?: Partial<Filters> }[] = [
   { id: 'all', label: 'All leads' },
-  { id: 'new', label: 'New leads', match: (l) => l.stage === 'New lead' },
-  { id: 'unassigned', label: 'Unassigned', match: (l) => l.rep === 'Unassigned' },
-  { id: 'hot', label: 'Hot leads', match: (l) => l.status === 'Hot' },
-  { id: 'visits', label: 'Visits scheduled', match: (l) => l.stage === 'Visit scheduled' },
-  { id: 'purchased', label: 'Purchased', match: (l) => l.stage === 'Purchased' },
-  { id: 'future', label: 'Future contact', match: (l) => l.stage === 'Future contact' },
+  { id: 'new', label: 'New leads', set: { stage: 'New lead' } },
+  { id: 'unassigned', label: 'Unassigned', set: { rep: 'Unassigned' } },
+  { id: 'hot', label: 'Hot leads', set: { status: 'Hot' } },
+  { id: 'visits', label: 'Visits scheduled', set: { stage: 'Visit scheduled' } },
+  { id: 'purchased', label: 'Purchased', set: { stage: 'Purchased' } },
+  { id: 'future', label: 'Future contact', set: { stage: 'Future contact' } },
 ]
 
-type Filters = {
-  date: string
-  campaign: string
-  adset: string
-  source: string
-  stage: string
-  status: string
-  rep: string
-  collection: string
-}
+type Filters = LeadFilters
+const EMPTY = NO_FILTERS
 
-const EMPTY: Filters = {
-  date: 'This month',
-  campaign: 'All',
-  adset: 'All',
-  source: 'All',
-  stage: 'All',
-  status: 'All',
-  rep: 'All',
-  collection: 'All',
-}
+const searchHit = (l: Lead, needle: string) =>
+  needle === '' ||
+  l.name.toLowerCase().includes(needle) ||
+  l.metaName.toLowerCase().includes(needle) ||
+  l.phone.toLowerCase().includes(needle) ||
+  l.source.toLowerCase().includes(needle)
 
-const DATE_SCOPE: Record<string, Lead['when'][]> = {
-  Today: ['today'],
-  'This week': ['today', 'week'],
-  'This month': ['today', 'week', 'month'],
+/** A lead with the stage changes made in the CRM applied. */
+const withMoves = (moved: Record<string, Stage>) => (l: Lead) => (moved[l.id] ? { ...l, stage: moved[l.id] } : l)
+
+/** useState kept in sessionStorage, so filters survive opening a lead, switching views and reloading the tab. */
+function useKept<T extends object>(key: string, init: T) {
+  const [v, setV] = useState<T>(() => {
+    try {
+      const saved = sessionStorage.getItem(`leads.${key}`)
+      return saved ? { ...init, ...JSON.parse(saved) } : init
+    } catch {
+      return init
+    }
+  })
+  const set = (next: T | ((p: T) => T)) =>
+    setV((p) => {
+      const n = next instanceof Function ? next(p) : next
+      sessionStorage.setItem(`leads.${key}`, JSON.stringify(n))
+      return n
+    })
+  return [v, set] as const
 }
 
 function useFilters(moved: Record<string, Stage> = {}) {
-  const [f, setF] = useState<Filters>(EMPTY)
-  const [q, setQ] = useState('')
-  const [quick, setQuick] = useState('all')
+  // Bumped after an import or add, since LEADS changes outside React.
+  const [rev, refresh] = useReducer((n: number) => n + 1, 0)
+  const [f, setF] = useKept<Filters>('filters', EMPTY)
+  const [{ q, quick }, setSearch] = useKept('search', { q: '', quick: 'all' })
+  // Scores arrive in the background: their version re-runs the filter.
+  const scored = useScores()
+  const setQ = (q: string) => setSearch((p) => ({ ...p, q }))
+  const setQuick = (quick: string) => setSearch((p) => ({ ...p, quick }))
   const set = (k: keyof Filters) => (v: string) => setF((p) => ({ ...p, [k]: v }))
 
   const rows = useMemo(() => {
-    const scope = DATE_SCOPE[f.date] ?? DATE_SCOPE['This month']
     const needle = q.trim().toLowerCase()
-    const chip = QUICK.find((c) => c.id === quick)?.match
-    return LEADS.map((l) => (moved[l.id] ? { ...l, stage: moved[l.id] } : l)).filter(
-      (l) =>
-        scope.includes(l.when) &&
-        (!chip || chip(l)) &&
-        (needle === '' ||
-          l.name.toLowerCase().includes(needle) ||
-          l.phone.toLowerCase().includes(needle) ||
-          l.source.toLowerCase().includes(needle)) &&
-        (f.campaign === 'All' || l.campaign === f.campaign) &&
-        (f.adset === 'All' || l.adset === f.adset) &&
-        (f.source === 'All' || l.source === f.source) &&
-        (f.stage === 'All' || l.stage === f.stage) &&
-        (f.status === 'All' || l.status === f.status) &&
-        (f.rep === 'All' || l.rep === f.rep) &&
-        (f.collection === 'All' || l.collection === f.collection),
+    const chip = QUICK.find((c) => c.id === quick)?.set
+    return LEADS.map(withMoves(moved)).filter(
+      (l) => searchHit(l, needle) && matchesFilters(l, f) && (!chip || matchesFilters(l, { ...NO_FILTERS, ...chip })),
     )
-  }, [f, q, quick, moved])
+  }, [f, q, quick, moved, rev, scored])
 
   const dirty = q !== '' || quick !== 'all' || (Object.keys(f) as (keyof Filters)[]).some((k) => f[k] !== EMPTY[k])
   const reset = () => {
@@ -109,7 +95,7 @@ function useFilters(moved: Record<string, Stage> = {}) {
     setQ('')
     setQuick('all')
   }
-  return { f, set, rows, q, setQ, quick, setQuick, dirty, reset }
+  return { f, set, rows, q, setQ, quick, setQuick, dirty, reset, refresh }
 }
 
 type Bar = ReturnType<typeof useFilters>
@@ -156,14 +142,15 @@ function FilterBar({ bar }: { bar: Bar }) {
       </div>
 
       <div className="flex flex-wrap items-end gap-3">
-        <Select label="Date" value={f.date} options={['This month', 'Today', 'This week']} onChange={set('date')} />
+        <Select label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
         <Select label="Campaign" value={f.campaign} options={['All', ...CAMPAIGN_NAMES]} onChange={set('campaign')} />
         <Select label="Ad set" value={f.adset} options={['All', ...AD_SETS]} onChange={set('adset')} />
         <Select label="Source" value={f.source} options={['All', ...SOURCES]} onChange={set('source')} />
         <Select label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
         <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
-        <Select label="Salesperson" value={f.rep} options={['All', ...Object.keys(REPS)]} onChange={set('rep')} />
-        <Select label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
+        <Select label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} onChange={set('rep')} />
+        <Select label="Date" value={f.date} options={['All time', 'This month', 'This week', 'Today']} onChange={set('date')} />
+        <MultiSelect label="AI genuineness" value={f.ai} options={AI_LABELS} onChange={set('ai')} />
         {dirty ? (
           <button
             type="button"
@@ -178,23 +165,76 @@ function FilterBar({ bar }: { bar: Bar }) {
   )
 }
 
-/** Import / Export, shown beside the view switch in both views. */
-function HeadActions({ go }: { go: (r: Route) => void }) {
+/**
+ * Import, Export and Add lead, shown beside the view switch in both views.
+ * exportLeads opens the export dialog for any set of leads ("Export these" uses it too).
+ */
+function useLeadIO(go: (r: Route) => void, bar: Bar, moved: Record<string, Stage>) {
+  const [open, setOpen] = useState<'import' | 'add' | { leads: Lead[]; what: string; init: Filters } | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+  const close = () => setOpen(null)
+  const done = (message: string) => {
+    close()
+    bar.refresh()
+    setToast(message)
+    checkAll()
+  }
+  const exportLeads = (leads: Lead[], what: string, init = NO_FILTERS) => setOpen({ leads, what, init })
+  // The header Export starts from every lead (narrowed by the search box) with the page's filters preset, to change in the dialog.
+  const exportFiltered = () => {
+    const needle = bar.q.trim().toLowerCase()
+    const chip = QUICK.find((c) => c.id === bar.quick)?.set
+    const pool = LEADS.map(withMoves(moved)).filter((l) => searchHit(l, needle))
+    exportLeads(pool, needle ? `the ${pool.length} leads matching “${bar.q.trim()}”` : 'all leads', { ...bar.f, ...chip })
+  }
   const btn =
     'flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-sm font-semibold text-ink-soft'
-  return (
+
+  const actions = (
     <>
-      <button type="button" className={btn}>
+      <button type="button" className={btn} onClick={() => setOpen('import')}>
         <IconImport />
         Import
       </button>
-      <button type="button" className={btn}>
+      <button
+        type="button"
+        className={btn}
+        onClick={exportFiltered}
+      >
         <IconExport />
         Export
       </button>
-      <AddLead go={go} />
+      <button
+        type="button"
+        onClick={() => setOpen('add')}
+        className="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[10px] border-0 bg-rail px-4 text-sm font-semibold text-white"
+      >
+        <IconPlus />
+        Add lead
+      </button>
     </>
   )
+
+  const dialogs = (
+    <>
+      {open === 'import' ? <ImportDialog onClose={close} onDone={done} /> : null}
+      {open === 'add' ? (
+        <AddLeadDialog
+          onClose={close}
+          onAdded={(l) => {
+            checkAll()
+            OPEN_LEAD.id = l.id
+            go('lead')
+          }}
+        />
+      ) : null}
+      {open && typeof open === 'object' ? (
+        <ExportDialog leads={open.leads} what={open.what} init={open.init} moved={moved} onClose={close} onDone={done} />
+      ) : null}
+      {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
+    </>
+  )
+  return { actions, dialogs, exportLeads }
 }
 
 function ViewSwitch({ view, go }: { view: 'list' | 'kanban'; go: (r: Route) => void }) {
@@ -227,19 +267,6 @@ function ViewSwitch({ view, go }: { view: 'list' | 'kanban'; go: (r: Route) => v
   )
 }
 
-function AddLead({ go }: { go: (r: Route) => void }) {
-  return (
-    <button
-      type="button"
-      onClick={() => go('lead')}
-      className="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[10px] border-0 bg-rail px-4 text-sm font-semibold text-white"
-    >
-      <IconPlus />
-      Add lead
-    </button>
-  )
-}
-
 export function LeadsList({
   go,
   moved,
@@ -249,6 +276,8 @@ export function LeadsList({
 }) {
   const bar = useFilters(moved)
   const { rows } = bar
+  const io = useLeadIO(go, bar, moved)
+  const checking = scoreBusy()
   const [picked, setPicked] = useState<Record<string, true>>({})
 
   const shown = rows.map((l) => l.id)
@@ -269,7 +298,8 @@ export function LeadsList({
         sub="Every enquiry from ads, DMs, comments, website, walk-ins and imports in one place"
       >
         <ViewSwitch view="list" go={go} />
-        <HeadActions go={go} />
+        {io.actions}
+        {io.dialogs}
       </PageHead>
 
       <FilterBar bar={bar} />
@@ -277,7 +307,7 @@ export function LeadsList({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="m-0 text-[13px] text-ink-mute">
           <strong className="font-semibold text-ink">{rows.length} leads</strong> match these filters
-          (sample rows)
+          {checking ? ' · AI is checking new leads…' : ''}
         </p>
         <div className="flex flex-wrap items-center gap-2.5">
           <button
@@ -296,9 +326,15 @@ export function LeadsList({
           </button>
           <button
             type="button"
-            className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft"
+            disabled={rows.length === 0}
+            onClick={() =>
+              pickedHere.length
+                ? io.exportLeads(rows.filter((l) => picked[l.id]), `the ${pickedHere.length} leads you selected`)
+                : io.exportLeads(rows, `the ${rows.length} leads matching your filters`)
+            }
+            className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft disabled:cursor-not-allowed disabled:opacity-50"
           >
-            Export these {rows.length}
+            {pickedHere.length ? `Export ${pickedHere.length} selected` : `Export these ${rows.length}`}
           </button>
         </div>
       </div>
@@ -330,7 +366,7 @@ export function LeadsList({
             </thead>
             <tbody>
               {rows.map((l) => {
-                const [initials, bg] = REPS[l.rep]
+                const [initials, bg] = avatar(l.rep)
                 return (
                   <tr key={l.id} className="border-t border-line-soft align-top">
                     <td className="px-5 py-3">
@@ -348,13 +384,19 @@ export function LeadsList({
                           href="#/lead"
                           onClick={(e) => {
                             e.preventDefault()
+                            OPEN_LEAD.id = l.id
                             go('lead')
                           }}
-                          className="font-semibold text-ink no-underline"
+                          className="inline-flex items-center gap-1.5 font-semibold text-ink no-underline"
                         >
+                          <SourceLogo source={l.source} />
                           {l.name}
                         </a>
+                        {l.metaName && l.metaName !== l.name ? (
+                          <span className="text-xs text-ink-soft">Meta: {l.metaName}</span>
+                        ) : null}
                         <span className="text-xs text-ink-mute">{l.phone}</span>
+                        <AiBadge s={SCORES[l.id]} />
                       </div>
                     </td>
                     <td className="px-3 py-3">
@@ -436,8 +478,10 @@ export function LeadsKanban({
   setMoved: (f: (p: Record<string, Stage>) => Record<string, Stage>) => void
 }) {
   const [over, setOver] = useState<Stage | null>(null)
+  useScores()
   const bar = useFilters(moved)
   const { rows } = bar
+  const io = useLeadIO(go, bar, moved)
 
   const drop = (stage: Stage) => (e: React.DragEvent) => {
     e.preventDefault()
@@ -453,7 +497,8 @@ export function LeadsKanban({
         sub="Drag a card to change its stage. Some moves ask for a quick detail."
       >
         <ViewSwitch view="kanban" go={go} />
-        <HeadActions go={go} />
+        {io.actions}
+        {io.dialogs}
       </PageHead>
 
       <FilterBar bar={bar} />
@@ -462,10 +507,6 @@ export function LeadsKanban({
         <div className="flex min-w-max items-start gap-3">
           {STAGES.map((stage) => {
             const cards = rows.filter((l) => l.stage === stage)
-            // The leads beyond the sample rows, which no drag can touch. Counted from the
-            // mock's own sample so a move shifts the header total instead of the remainder.
-            const more = STAGE_TOTALS[stage] - LEADS.filter((l) => l.stage === stage).length
-            const total = cards.length + more
             return (
               <section
                 key={stage}
@@ -491,12 +532,12 @@ export function LeadsKanban({
                   />
                   <h2 className="m-0 text-sm font-semibold">{stage}</h2>
                   <span className="ml-auto rounded-full bg-surface px-2.5 py-0.5 text-xs font-semibold text-ink-soft">
-                    {total}
+                    {cards.length}
                   </span>
                 </div>
 
                 {cards.map((k) => {
-                  const [initials, bg] = REPS[k.rep]
+                  const [initials, bg] = avatar(k.rep)
                   return (
                     <article
                       key={k.id}
@@ -514,10 +555,12 @@ export function LeadsKanban({
                           draggable={false}
                           onClick={(e) => {
                             e.preventDefault()
+                            OPEN_LEAD.id = k.id
                             go('lead')
                           }}
-                          className="text-sm font-semibold text-ink no-underline"
+                          className="inline-flex items-center gap-1.5 text-sm font-semibold text-ink no-underline"
                         >
+                          <SourceLogo source={k.source} />
                           {k.name}
                         </a>
                         <Pill tone={TEMP_PILL[k.status]}>{k.status}</Pill>
@@ -525,6 +568,7 @@ export function LeadsKanban({
                       <span className="text-xs text-ink-mute">
                         {k.collection} · {k.source}
                       </span>
+                      <AiBadge s={SCORES[k.id]} />
                       <span className={`text-xs ${k.late ? 'font-semibold text-bad' : 'text-ink'}`}>
                         {k.next}
                       </span>
@@ -536,19 +580,6 @@ export function LeadsKanban({
                     </article>
                   )
                 })}
-
-                {more > 0 ? (
-                  <a
-                    href="#/leads"
-                    onClick={(e) => {
-                      e.preventDefault()
-                      go('leads')
-                    }}
-                    className="px-1 py-1.5 text-[13px] font-semibold"
-                  >
-                    Show {more} more
-                  </a>
-                ) : null}
               </section>
             )
           })}

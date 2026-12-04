@@ -1,8 +1,8 @@
 import { useState } from 'react'
 import { Avatar, Card, PageHead, Pill, Segmented } from '../components/ui'
 import type { Route } from '../components/Shell'
-import { MEMBERS } from '../data/mock'
-import { REPS } from '../data/types'
+import { MEMBERS } from '../data/store'
+import { avatar } from '../data/types'
 import { Collections, Connections, LeadAssignment, PipelineStages, SaveBar } from './SettingsTabs'
 
 type Tab = 'teams' | 'people' | 'stages' | 'assignment' | 'collections' | 'connections'
@@ -106,7 +106,7 @@ const TEAM_GROUPS = [
   { id: 'owners', name: 'Owners', blurb: 'Full access to everything', people: MEMBERS.filter((m) => m.role === 'Owner').map((m) => m.name) },
   { id: 'managers', name: 'Managers', blurb: 'Run the sales team, assign leads and tasks', people: MEMBERS.filter((m) => m.role === 'Manager').map((m) => m.name) },
   { id: 'sales', name: 'Sales team', blurb: 'Work their own leads, calls and visits', people: MEMBERS.filter((m) => m.role === 'Salesperson').map((m) => m.name) },
-  { id: 'agency', name: 'Marketing agency', blurb: 'Sees campaign results only, no customer data', people: ['Riya Desai'] },
+  { id: 'agency', name: 'Marketing agency', blurb: 'Sees campaign results only, no customer data', people: [] as string[] },
 ]
 
 function Check({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
@@ -289,7 +289,7 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
 
               <div className="flex flex-wrap gap-2">
                 {active.people.map((p) => {
-                  const [initials, bg] = REPS[p] ?? ['?', '#8A817C']
+                  const [initials, bg] = avatar(p)
                   return (
                     <span
                       key={p}
@@ -362,8 +362,15 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
                 </tr>
               </thead>
               <tbody>
+                {MEMBERS.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-5 py-6 text-center text-ink-mute">
+                      No people added yet.
+                    </td>
+                  </tr>
+                ) : null}
                 {MEMBERS.map((m) => {
-                  const [initials, bg] = REPS[m.name] ?? ['?', '#8A817C']
+                  const [initials, bg] = avatar(m.name)
                   return (
                     <tr key={m.name} className="border-t border-line-soft">
                       <td className="px-5 py-3">
