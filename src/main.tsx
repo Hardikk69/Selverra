@@ -1,35 +1,50 @@
-import { StrictMode } from 'react'
+import { StrictMode, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import './index.css'
+import { fetchMe, listUsers, SESSION, setMembers } from './data/auth'
 import { loadMeta } from './data/meta'
 import { checkAll, loadScores } from './data/score'
 import { restoreAddedLeads } from './data/store'
 
-// Load Meta data first, then import App: some pages build lookups from the data at module load.
-const scores = loadScores()
-loadMeta()
-  .then(
+const render = (node: ReactNode) =>
+  createRoot(document.getElementById('root')!).render(<StrictMode>{node}</StrictMode>)
+
+async function start() {
+  // Lead data needs a session: sign in first, and swap a temporary password before anything loads.
+  const user = await fetchMe()
+  if (!user || user.mustChange) {
+    SESSION.user = user
+    const { Login, SetPassword } = await import('./pages/Login')
+    return render(user ? <SetPassword /> : <Login />)
+  }
+  SESSION.user = user
+
+  // Load Meta data first, then import App: some pages build lookups from the data at module load.
+  const scores = loadScores()
+  const staff = listUsers().then(setMembers, (e: Error) => console.error('Could not load staff:', e))
+  const error = await loadMeta().then(
     () => null,
     (e: Error) => (console.error(e), e.message),
   )
-  .then(async (error) => {
-    // Leads added by hand or imported come back whether or not Meta loaded.
-    restoreAddedLeads()
-    await scores
-    const { default: App } = await import('./App')
-    createRoot(document.getElementById('root')!).render(
-      <StrictMode>
-        <App />
-        {error ? (
-          <p
-            role="alert"
-            className="fixed bottom-3 left-1/2 z-50 m-0 max-w-[90vw] -translate-x-1/2 rounded-lg bg-[#FDE8E6] px-4 py-2 text-sm text-[#9A2A1C] shadow"
-          >
-            Meta sync failed: {error} · no data loaded
-          </p>
-        ) : null}
-      </StrictMode>,
-    )
-    // Saved scores show at once; new or changed leads are checked in the background.
-    checkAll()
-  })
+  // Leads added by hand or imported come back whether or not Meta loaded.
+  restoreAddedLeads()
+  await Promise.all([scores, staff])
+  const { default: App } = await import('./App')
+  render(
+    <>
+      <App />
+      {error ? (
+        <p
+          role="alert"
+          className="fixed bottom-3 left-1/2 z-50 m-0 max-w-[90vw] -translate-x-1/2 rounded-lg bg-[#FDE8E6] px-4 py-2 text-sm text-[#9A2A1C] shadow"
+        >
+          Meta sync failed: {error} · no data loaded
+        </p>
+      ) : null}
+    </>,
+  )
+  // Saved scores show at once; new or changed leads are checked in the background.
+  checkAll()
+}
+
+void start()

@@ -45,7 +45,8 @@ export const MEMBERS: {
   active: boolean
 }[] = []
 
-export const SALESPEOPLE = MEMBERS.filter((m) => m.role === 'Salesperson').map((m) => m.name)
+/** Active salespeople's names. Filled from the staff accounts by setMembers in data/auth.ts before the app renders. */
+export const SALESPEOPLE: string[] = []
 
 /** Meta sync state for Settings → Connections and the Campaigns header. */
 export const SYNC = {

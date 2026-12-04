@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 import { LEADS, TASKS } from '../data/store'
+import { logout, roleName, SESSION } from '../data/auth'
 import type { Role } from '../data/types'
 import {
   IconCalendar,
@@ -14,7 +15,7 @@ import emblem from '../assets/emblem.png'
 import wordmark from '../assets/wordmark.png'
 
 /** A white-on-transparent logo PNG used as a mask, so its colour comes from the theme (bg-* class). */
-const Tinted = ({ src, label, className }: { src: string; label?: string; className: string }) => (
+export const Tinted = ({ src, label, className }: { src: string; label?: string; className: string }) => (
   <span
     role={label ? 'img' : undefined}
     aria-label={label}
@@ -45,10 +46,10 @@ type NavItem = {
   also?: Route[]
 }
 
-const WHO: Record<Role, { name: string; scope: string }> = {
-  owner: { name: 'Signed in as Owner', scope: 'Sees every team and every lead' },
-  manager: { name: 'Signed in as Manager', scope: 'Sees their own teams' },
-  sales: { name: 'Signed in as Salesperson', scope: 'Sees only their own leads and tasks' },
+const SCOPE: Record<Role, string> = {
+  owner: 'Sees every team and every lead',
+  manager: 'Sees their own teams',
+  sales: 'Sees only their own leads and tasks',
 }
 
 /** A nav badge, or none when the count is zero. */
@@ -156,7 +157,9 @@ export function Shell({
   children: ReactNode
 }) {
   const { main, foot } = navFor(role)
-  const who = WHO[role]
+  const me = SESSION.user!
+  // Owner previewing another role: say so, so nobody mistakes the preview for their real access.
+  const previewing = role !== me.role
   return (
     <div className="flex min-h-screen bg-ground">
       <nav
@@ -184,8 +187,19 @@ export function Shell({
         ) : null}
 
         <div className={`flex flex-col gap-0.5 px-2.5 pt-2 pb-0.5 ${foot.length ? '' : 'mt-auto border-t border-white/10'}`}>
-          <span className="text-[13px] font-semibold text-white">{who.name}</span>
-          <span className="text-xs text-rail-mute">{who.scope}</span>
+          <span className="truncate text-[13px] font-semibold text-white" title={me.email}>
+            {me.name}
+          </span>
+          <span className="text-xs text-rail-mute">
+            {previewing ? `${roleName(me.role)} · previewing as ${roleName(role)}` : `${roleName(me.role)} · ${SCOPE[role]}`}
+          </span>
+          <button
+            type="button"
+            onClick={() => logout()}
+            className="mt-1.5 min-h-8 w-fit cursor-pointer rounded-md border border-white/15 bg-transparent px-2.5 text-xs font-semibold text-rail-text hover:bg-white/5"
+          >
+            Sign out
+          </button>
         </div>
       </nav>
 
@@ -198,6 +212,7 @@ export function Shell({
 
 /** The "Preview as" role switch that sits in the dashboard headers. */
 export function RoleSwitch({ role, setRole }: { role: Role; setRole: (r: Role) => void }) {
+  if (SESSION.user?.role !== 'owner') return null
   const opts: [Role, string][] = [
     ['owner', 'Owner'],
     ['manager', 'Manager'],

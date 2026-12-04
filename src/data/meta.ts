@@ -3,6 +3,7 @@
 // Must finish before App is imported: some pages derive lookups at module load.
 // CRM-only data (stages moved, reps, tasks, visits, team) has no Meta source and stays empty.
 import type { MetaData, Social } from '../../server/meta'
+import { attribute, DEST, psidOf } from '../../server/scope'
 import { inr } from '../lib/format'
 import { AD_SETS, CAMPAIGNS, LEADS, SYNC, leadBase as base } from './store'
 import { COLLECTIONS, SOURCES, type Ad, type AdSet, type Campaign, type Lead } from './types'
@@ -49,45 +50,10 @@ export const collectionIn = (...texts: (string | undefined)[]) => {
   const text = texts.join(' ').toLowerCase()
   return COLLECTIONS.find((c) => text.includes(c.toLowerCase())) ?? '—'
 }
-/** Ad set destinations that open a chat, by the source a lead from them gets. */
-const DEST: Record<string, RegExp> = { 'Instagram DM': /INSTAGRAM_DIRECT|IG_DIRECT/, 'Facebook Messenger': /MESSENGER/ }
 const words = (s?: string) => (s ? s[0] + s.slice(1).toLowerCase().replace(/_/g, ' ') : '')
 
 /** Form fields shown as contact details rather than as answers. */
 const CONTACT_FIELDS = ['full_name', 'first_name', 'last_name', 'phone_number', 'phone', 'email', 'work_email']
-
-/**
- * Which campaign and ad set a DM or comment came from. The Conversations API carries no
- * ad, so: a comment on an ad's post is that ad's; a DM goes to the click-to-message ad set
- * (Messenger or Instagram Direct destination) that was running when it arrived; when several
- * were, the one launched most recently before it.
- * ponytail: "latest launch wins" is a guess when ad sets overlap, and DMs are dated by their
- * last message; exact per-chat attribution needs the messaging_referrals webhook.
- */
-function attribute(m: MetaData) {
-  const campaign = (id?: string) => m.campaigns.find((c) => c.id === id)?.name as string | undefined
-  const named = (s?: Row, ad?: Row) =>
-    s ? { campaign: campaign(s.campaign_id), adset: s.name as string, ad: ad?.name as string | undefined } : {}
-  const byPost = new Map<string, Row>()
-  for (const a of m.ads)
-    for (const k of ['effective_object_story_id', 'effective_instagram_media_id'])
-      if (a.creative?.[k]) byPost.set(a.creative[k], a)
-
-  return (s: Social) => {
-    if (s.post) {
-      const ad = byPost.get(s.post)
-      return named(ad && m.adsets.find((x) => x.id === ad.adset_id), ad)
-    }
-    const want = DEST[s.source]
-    if (!want) return {}
-    const t = new Date(s.created_time)
-    const at = (x: Row) => new Date(x.start_time ?? 0).getTime()
-    const fits = m.adsets.filter(
-      (x) => want.test(String(x.destination_type ?? '')) && at(x) <= +t && (!x.end_time || new Date(x.end_time) >= t),
-    )
-    return named(fits.sort((a, b) => at(b) - at(a))[0])
-  }
-}
 
 /** A DM or comment as a lead: no phone yet, the conversation is what they said. */
 const toSocialLead = (s: Social, from: { campaign?: string; adset?: string; ad?: string }): Lead => ({
@@ -110,10 +76,6 @@ const toSocialLead = (s: Social, from: { campaign?: string; adset?: string; ad?:
   answers: s.link ? [['Link', s.link]] : [],
   thread: s.thread,
 })
-
-/** The Messenger user id in a form lead's inbox_url (business.facebook.com/latest/<psid>?...), if the form opened a chat. */
-const psidOf = (l: Row) =>
-  String((l.field_data as Row[] | undefined)?.find((f) => f.name === 'inbox_url')?.values?.[0] ?? '').match(/latest\/(\d+)/)?.[1]
 
 /** A form lead. chat = their Messenger conversation, which carries their Meta profile name. */
 function toLead(l: Row, adsets: Row[], chat?: Social): Lead {

@@ -27,7 +27,7 @@ const STEP = 'm-0 text-xs font-semibold uppercase tracking-wide text-ink-mute'
 const INPUT = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
 
 /** A native modal dialog: Esc and the close button both call onClose. Render it only while open. */
-function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDialogElement>(null)
   useEffect(() => ref.current?.showModal(), [])
   return (

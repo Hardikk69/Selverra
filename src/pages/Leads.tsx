@@ -59,6 +59,12 @@ function useKept<T extends object>(key: string, init: T) {
   return [v, set] as const
 }
 
+/** Opens the leads list with only these filters set, e.g. from a campaign's "See leads" button. */
+export function presetLeadFilters(f: Partial<Filters>) {
+  sessionStorage.setItem('leads.filters', JSON.stringify({ ...EMPTY, ...f }))
+  sessionStorage.setItem('leads.search', JSON.stringify({ q: '' }))
+}
+
 function useFilters(moved: Record<string, Stage> = {}) {
   // Bumped after an import or add, since LEADS changes outside React.
   const [rev, refresh] = useReducer((n: number) => n + 1, 0)

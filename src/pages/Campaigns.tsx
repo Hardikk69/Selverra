@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { Route } from '../components/Shell'
-import { Card, PageHead, Segmented, Select, StatusPill } from '../components/ui'
+import { Card, PageHead, Segmented, Select } from '../components/ui'
 import { CAMPAIGNS, OPEN_CAMPAIGN, SYNC } from '../data/store'
 import type { Campaign } from '../data/types'
 import { inr, num, pct } from '../lib/format'
@@ -100,80 +100,81 @@ export default function Campaigns({ go }: { go: (r: Route) => void }) {
           </p>
         </Card>
       ) : null}
-      {rows.map((c) => {
-        const lead = isLeadCampaign(c)
-        const muted = 'font-medium text-[#8A817C]'
-        const metrics: { label: string; value: string; cls?: string }[] = [
-          { label: 'Spend', value: inr(c.spend) },
-          { label: 'Impressions', value: num(c.impressions) },
-          { label: 'Clicks', value: num(c.clicks) },
-          { label: 'CTR', value: pct(c.clicks, c.impressions) },
-          {
-            label: 'Leads',
-            value: lead ? num(c.leads!) : 'No leads',
-            cls: lead ? 'text-plum' : muted,
-          },
-          {
-            label: 'Cost per lead',
-            value: lead && c.leads ? inr(c.spend / c.leads) : '—',
-            cls: lead ? '' : muted,
-          },
-          { label: 'Visits scheduled', value: lead ? num(c.visits!) : '—', cls: lead ? '' : muted },
-          {
-            label: 'Cost per visit',
-            value: lead && c.visits ? inr(c.spend / c.visits) : '—',
-            cls: lead ? '' : muted,
-          },
-          { label: 'Purchased', value: lead ? num(c.won!) : '—', cls: lead ? 'text-good' : muted },
-          {
-            label: 'Sales value',
-            value: lead && c.value ? inr(c.value) : '—',
-            cls: lead ? 'text-good' : muted,
-          },
-        ]
-        return (
-          <Card key={c.id} className="flex flex-col gap-3.5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="flex min-w-0 flex-[1_1_360px] flex-col gap-1.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <a
-                    href="#/campaign"
-                    onClick={(e) => {
-                      e.preventDefault()
-                      OPEN_CAMPAIGN.id = c.id
-                      go('campaign')
-                    }}
-                    className="text-base font-semibold text-ink no-underline"
-                  >
-                    {c.name}
-                  </a>
-                  <StatusPill active={c.status === 'Active'} />
-                  <span className="rounded-md bg-[#F3F0EE] px-2 py-[3px] text-xs font-medium text-[#3F3A36]">
-                    {c.objective}
+      <section aria-label="Campaigns" className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(340px,1fr))]">
+        {rows.map((c) => {
+          const lead = isLeadCampaign(c)
+          const on = c.status === 'Active'
+          // Hero number: what the campaign is for. Leads for lead campaigns, reach for awareness.
+          const hero = lead
+            ? { label: 'Leads', value: num(c.leads!), note: c.leads ? `${inr(c.spend / c.leads)} per lead` : 'No leads yet' }
+            : { label: 'Impressions', value: num(c.impressions), note: `${pct(c.clicks, c.impressions)} click rate` }
+          const stats: { label: string; value: string; cls?: string }[] = lead
+            ? [
+                { label: 'Spend', value: inr(c.spend) },
+                { label: 'Visits', value: num(c.visits!) },
+                { label: 'Purchased', value: num(c.won!), cls: c.won ? 'text-good' : '' },
+                { label: 'Clicks', value: num(c.clicks) },
+                { label: 'CTR', value: pct(c.clicks, c.impressions) },
+                { label: 'Sales value', value: c.value ? inr(c.value) : '—', cls: c.value ? 'text-good' : '' },
+              ]
+            : [
+                { label: 'Spend', value: inr(c.spend) },
+                { label: 'Clicks', value: num(c.clicks) },
+                { label: 'Cost per click', value: c.clicks ? inr(c.spend / c.clicks) : '—' },
+              ]
+          return (
+            <a
+              key={c.id}
+              href="#/campaign"
+              onClick={(e) => {
+                e.preventDefault()
+                OPEN_CAMPAIGN.id = c.id
+                go('campaign')
+              }}
+              className="group flex flex-col overflow-hidden rounded-[18px] border border-line bg-surface text-ink no-underline transition duration-200 hover:-translate-y-0.5 hover:border-[#D9CFCB] hover:shadow-[0_12px_32px_-12px_rgba(61,28,36,0.22)]"
+            >
+              <div className="flex flex-col gap-3 p-5 pb-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-[11px] font-semibold tracking-[0.08em] text-ink-mute uppercase">
+                    <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${on ? 'bg-good' : 'bg-[#B9AEB0]'}`} />
+                    {on ? 'Running' : 'Paused'}
+                    <span className="text-line">/</span>
+                    {lead ? 'Bring leads' : 'Awareness'}
                   </span>
+                  <span className="rounded-full bg-well px-2.5 py-1 text-[11px] font-medium text-ink-soft">{c.objective}</span>
                 </div>
-                <p className="m-0 truncate text-sm text-ink-soft">{c.desc}</p>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <span className="rounded-[10px] border border-[#EEE9E6] bg-[#FAF8F7] px-3 py-2 text-[13px]">
-                  <strong>{c.adsets}</strong> ad sets
-                </span>
-                <span className="rounded-[10px] border border-[#EEE9E6] bg-[#FAF8F7] px-3 py-2 text-[13px]">
-                  <strong>{c.adsRunning}</strong> of {c.adsTotal} ads running
-                </span>
-              </div>
-            </div>
-            <dl className="m-0 grid gap-2.5 border-t border-line-soft pt-3.5 [grid-template-columns:repeat(auto-fit,minmax(110px,1fr))]">
-              {metrics.map((m) => (
-                <div key={m.label} className="min-w-0">
-                  <dt className="mb-[3px] text-xs text-ink-mute">{m.label}</dt>
-                  <dd className={`m-0 text-[15px] font-semibold ${m.cls ?? ''}`}>{m.value}</dd>
+                <div className="min-w-0">
+                  <h2 className="m-0 line-clamp-2 text-[17px] leading-snug font-semibold tracking-[-0.01em]">{c.name}</h2>
+                  <p className="mt-1 mb-0 truncate text-[13px] text-ink-mute">{c.desc}</p>
                 </div>
-              ))}
-            </dl>
-          </Card>
-        )
-      })}
+                <div className="flex items-end justify-between gap-3 pt-1">
+                  <div>
+                    <div className="text-xs text-ink-mute">{hero.label}</div>
+                    <div className={`text-[34px] leading-none font-bold tracking-[-0.02em] ${lead ? 'text-plum' : 'text-ink'}`}>{hero.value}</div>
+                  </div>
+                  <span className="pb-1 text-[13px] font-medium text-ink-soft">{hero.note}</span>
+                </div>
+              </div>
+
+              <dl className="m-0 grid grid-cols-3 gap-px border-y border-line-soft bg-line-soft">
+                {stats.map((m) => (
+                  <div key={m.label} className="min-w-0 bg-surface px-5 py-3">
+                    <dt className="text-[11px] text-ink-mute">{m.label}</dt>
+                    <dd className={`m-0 truncate text-sm font-semibold tabular-nums ${m.cls ?? ''}`}>{m.value}</dd>
+                  </div>
+                ))}
+              </dl>
+
+              <div className="mt-auto flex items-center justify-between gap-3 bg-[#FBF9F8] px-5 py-3 text-xs text-ink-mute">
+                <span>
+                  {c.adsets} ad {c.adsets === 1 ? 'set' : 'sets'} · {c.adsRunning} of {c.adsTotal} ads running
+                </span>
+                <span className="font-semibold text-ink-soft transition-colors group-hover:text-plum">View details →</span>
+              </div>
+            </a>
+          )
+        })}
+      </section>
     </>
   )
 }

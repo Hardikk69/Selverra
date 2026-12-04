@@ -3,16 +3,23 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { fetchMeta, keepLost, type MetaData as Pull } from './server/meta'
 import { checkNew, type Saved } from './server/score'
+import { handleAuth, sessionUser, type AuthEnv, type PublicUser } from './server/auth'
+import { scopeMeta, scopeScores } from './server/scope'
+
+/** The signed-in user authApi put on the request before metaApi and scoreApi run. */
+const userOf = (req: unknown) => (req as { user: PublicUser }).user
 
 // The last good pull, kept on disk so a server restart serves it at once instead of waiting
 // a minute or more for Meta. Holds lead names and messages, no tokens; node_modules is git-ignored.
 const SAVED = 'node_modules/.cache/meta-pull.json'
 // AI genuineness scores by lead id, with a hash of what was scored: a lead is only sent again when it changes.
 const SCORES = 'node_modules/.cache/lead-scores-2.json'
+// Dev stand-in for the Worker's KV: staff accounts and sessions (password hashes, never plain passwords).
+const AUTH = 'node_modules/.cache/auth.json'
 
 export default defineConfig(async ({ mode }) => {
   // META_* and OPENAI_* vars stay on the server: only VITE_* vars are ever sent to the browser.
-  const env = loadEnv(mode, '.', ['META_', 'OPENAI_'])
+  const env = loadEnv(mode, '.', ['META_', 'OPENAI_', 'ADMIN_'])
   // No @types/node in this project, so fs is loaded untyped.
   const fs: { readFileSync(p: string, e: 'utf8'): string; writeFileSync(p: string, d: string): void; mkdirSync(p: string, o: object): void } =
     await import('node:' + 'fs')
@@ -52,9 +59,10 @@ export default defineConfig(async ({ mode }) => {
         () => void (cache = undefined),
       )
     }
-    if (last) return send(200, last)
+    const user = userOf(req)
+    if (last) return send(200, scopeMeta(last, user))
     cache.data.then(
-      (data) => send(200, data),
+      (data) => send(200, scopeMeta(data, user)),
       (e) => send(502, { error: String(e?.message ?? e) }),
     )
   }
@@ -78,7 +86,10 @@ export default defineConfig(async ({ mode }) => {
       res.setHeader('Content-Type', 'application/json')
       res.end(JSON.stringify(body))
     }
-    if (r.method !== 'POST') return send(200, scores)
+    const user = userOf(req)
+    // Managers and salespeople get scores for their own campaigns' leads only.
+    const mine = () => (user.role === 'owner' ? scores : last ? scopeScores(scores, scopeMeta(last, user)) : {})
+    if (r.method !== 'POST') return send(200, mine())
     let raw = ''
     r.on('data', (c) => void (raw += String(c)))
     r.on('end', () => void (queue = queue.then(async () => {
@@ -86,9 +97,70 @@ export default defineConfig(async ({ mode }) => {
       if (status === 200) {
         fs.mkdirSync('node_modules/.cache', { recursive: true })
         fs.writeFileSync(SCORES, JSON.stringify(scores))
+        ;(body as { scores: Saved }).scores = mine()
       }
       send(status, body)
     })))
+  }
+
+  // KV stand-in kept in a JSON file: { key: { v, exp } }, so accounts survive a dev-server restart.
+  let kv: Record<string, { v: string; exp?: number }> = {}
+  try {
+    kv = JSON.parse(fs.readFileSync(AUTH, 'utf8'))
+  } catch {
+    // No accounts yet.
+  }
+  const flush = () => {
+    fs.mkdirSync('node_modules/.cache', { recursive: true })
+    fs.writeFileSync(AUTH, JSON.stringify(kv))
+  }
+  const authEnv: AuthEnv = {
+    ADMIN_EMAIL: env.ADMIN_EMAIL,
+    ADMIN_PASSWORD: env.ADMIN_PASSWORD,
+    ADMIN_NAME: env.ADMIN_NAME,
+    store: {
+      async get(key) {
+        const e = kv[key]
+        if (!e || (e.exp && e.exp < Date.now())) return null
+        return JSON.parse(e.v)
+      },
+      async put(key, v, opts) {
+        kv[key] = { v, exp: opts?.expirationTtl ? Date.now() + opts.expirationTtl * 1000 : undefined }
+        flush()
+      },
+      async delete(key) {
+        delete kv[key]
+        flush()
+      },
+    },
+  }
+
+  // Same rules as server/worker.ts: /api/auth and /api/users answered here, every other /api/ path needs a session.
+  const authApi: Connect.NextHandleFunction = (req, res, next) => {
+    // No @types/node here, so IncomingMessage is untyped.
+    const r = req as { url?: string; method?: string; headers: Record<string, string | string[] | undefined>; on(e: string, f: (c?: unknown) => void): void }
+    if (!r.url?.startsWith('/api/')) return next()
+    const headers = new Headers()
+    for (const [k, v] of Object.entries(r.headers)) if (typeof v === 'string') headers.set(k, v)
+    const url = `http://${headers.get('host') ?? 'localhost'}${r.url}`
+    const send = async (out: Response) => {
+      res.statusCode = out.status
+      out.headers.forEach((v, k) => res.setHeader(k, v))
+      res.end(await out.text())
+    }
+    if (r.url.startsWith('/api/auth/') || r.url.startsWith('/api/users')) {
+      let raw = ''
+      r.on('data', (c) => void (raw += String(c)))
+      r.on('end', async () => {
+        const body = r.method === 'GET' || r.method === 'HEAD' ? undefined : raw
+        await send((await handleAuth(new Request(url, { method: r.method, headers, body }), authEnv))!)
+      })
+      return
+    }
+    // Headers only: the body stays unread for the /api/score handler after this one.
+    void sessionUser(new Request(url, { headers }), authEnv).then((u) =>
+      u ? ((req as { user?: PublicUser }).user = u, next()) : send(new Response(JSON.stringify({ error: 'Please sign in.' }), { status: 401, headers: { 'Content-Type': 'application/json' } })),
+    )
   }
 
   return {
@@ -97,8 +169,8 @@ export default defineConfig(async ({ mode }) => {
       tailwindcss(),
       {
         name: 'meta-api',
-        configureServer: (s: ViteDevServer) => void s.middlewares.use(metaApi).use(scoreApi),
-        configurePreviewServer: (s: PreviewServer) => void s.middlewares.use(metaApi).use(scoreApi),
+        configureServer: (s: ViteDevServer) => void s.middlewares.use(authApi).use(metaApi).use(scoreApi),
+        configurePreviewServer: (s: PreviewServer) => void s.middlewares.use(authApi).use(metaApi).use(scoreApi),
       },
     ],
   }

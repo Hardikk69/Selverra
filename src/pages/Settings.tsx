@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { Avatar, Card, PageHead, Pill, Segmented } from '../components/ui'
+import { Avatar, Card, PageHead, Segmented } from '../components/ui'
 import type { Route } from '../components/Shell'
 import { MEMBERS } from '../data/store'
 import { avatar } from '../data/types'
+import People from './People'
 import { Collections, Connections, LeadAssignment, PipelineStages, SaveBar } from './SettingsTabs'
 
 type Tab = 'teams' | 'people' | 'stages' | 'assignment' | 'collections' | 'connections'
@@ -95,11 +96,6 @@ const DEFAULT_SECTIONS: Section[] = [
   { id: 'settings', name: 'Settings', open: false, actions: [] },
 ]
 
-const ROLE_PILL: Record<string, string> = {
-  Owner: 'bg-[#F3E8FF] text-[#6B21A8]',
-  Manager: 'bg-[#E6F3FA] text-[#0B5A80]',
-  Salesperson: 'bg-[#DDF3F1] text-[#0F5F58]',
-}
 
 /** Team cards on the left of the Teams & access tab. */
 const TEAM_GROUPS = [
@@ -348,57 +344,7 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
         </div>
       ) : null}
 
-      {tab === 'people' ? (
-        <Card className="p-0">
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[780px] border-collapse text-[13px]">
-              <thead>
-                <tr className="bg-[#FAF8F7] text-left text-ink-mute">
-                  <th scope="col" className="px-5 py-2.5 font-medium">Name</th>
-                  <th scope="col" className="px-3 py-2.5 font-medium">Role</th>
-                  <th scope="col" className="px-3 py-2.5 font-medium">Team</th>
-                  <th scope="col" className="px-3 py-2.5 font-medium">Email</th>
-                  <th scope="col" className="px-5 py-2.5 text-right font-medium">Status</th>
-                </tr>
-              </thead>
-              <tbody>
-                {MEMBERS.length === 0 ? (
-                  <tr>
-                    <td colSpan={5} className="px-5 py-6 text-center text-ink-mute">
-                      No people added yet.
-                    </td>
-                  </tr>
-                ) : null}
-                {MEMBERS.map((m) => {
-                  const [initials, bg] = avatar(m.name)
-                  return (
-                    <tr key={m.name} className="border-t border-line-soft">
-                      <td className="px-5 py-3">
-                        <span className="flex items-center gap-2.5">
-                          <Avatar initials={initials} bg={bg} />
-                          <span className="font-semibold">{m.name}</span>
-                        </span>
-                      </td>
-                      <td className="px-3 py-3">
-                        <Pill tone={ROLE_PILL[m.role]}>{m.role}</Pill>
-                      </td>
-                      <td className="px-3 py-3 text-ink-soft">{m.team}</td>
-                      <td className="px-3 py-3 text-ink-soft">{m.email}</td>
-                      <td className="px-5 py-3 text-right">
-                        <Pill
-                          tone={m.active ? 'bg-[#E7F5EC] text-[#1E6B3A]' : 'bg-[#EFEEED] text-[#52504D]'}
-                        >
-                          {m.active ? 'Active' : 'Switched off'}
-                        </Pill>
-                      </td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      ) : null}
+      {tab === 'people' ? <People /> : null}
 
       {tab === 'stages' ? <PipelineStages /> : null}
       {tab === 'assignment' ? <LeadAssignment /> : null}

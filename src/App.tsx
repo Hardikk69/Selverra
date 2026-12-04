@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Shell, type Route } from './components/Shell'
+import { SESSION } from './data/auth'
 import type { Role, Stage } from './data/types'
 import Calendar from './pages/Calendar'
 import CampaignDetail from './pages/CampaignDetail'
@@ -33,7 +34,8 @@ const routeFromHash = (): Route => {
 
 export default function App() {
   const [route, setRoute] = useState<Route>(routeFromHash)
-  const [role, setRole] = useState<Role>('owner')
+  // The signed-in role. Only the owner can change it, through the dashboards' "Preview as" switch.
+  const [role, setRole] = useState<Role>(SESSION.user!.role)
   // Stage moves made by dragging on the kanban, kept here so they survive a view switch.
   const [moved, setMoved] = useState<Record<string, Stage>>({})
 

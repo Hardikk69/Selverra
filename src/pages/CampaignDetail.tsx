@@ -4,6 +4,7 @@ import { IconBack } from '../components/icons'
 import { Card, Pill, StatusPill } from '../components/ui'
 import { AD_FORMAT_COLOR, AD_SETS, CAMPAIGNS, LEADS, OPEN_CAMPAIGN } from '../data/store'
 import { inr, num, pct } from '../lib/format'
+import { presetLeadFilters } from './Leads'
 
 /** Cost per unit, or a dash when there are no units. */
 const per = (spend: number, n: number | null) => (n ? inr(spend / n) : '—')
@@ -64,6 +65,7 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
             href="#/leads"
             onClick={(e) => {
               e.preventDefault()
+              presetLeadFilters({ campaign: c.name })
               go('leads')
             }}
             className="inline-flex min-h-11 items-center rounded-[10px] bg-rail px-4 text-sm font-semibold text-white no-underline"
