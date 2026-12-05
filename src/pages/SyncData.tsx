@@ -3,22 +3,12 @@ import { Card, PageHead, Pill, Select, Toast } from '../components/ui'
 import { IconSync } from '../components/icons'
 import { ImportLeads } from '../components/LeadIO'
 import { EXPORT_COLUMNS, LEADS, SALESPEOPLE, inPeriod, leadRow, leadValues, type Period } from '../data/store'
-import { COLLECTIONS, SOURCES, STAGES, type Stage } from '../data/types'
+import { COLLECTIONS, SOURCES, STAGES } from '../data/types'
+import { BACKUP_PARTS, DOC, backupTabs, partOn, save, sheetBackup, useCrm } from '../data/db'
 import { download } from '../lib/sheet'
 
 const CAMPAIGN_NAMES = leadValues('campaign')
 const AD_SETS = leadValues('adset')
-
-/** What the nightly backup copies into the sheet. Everything but the full
- *  activity log is on by default — that one is large and rarely read back. */
-const BACKUP_PARTS = [
-  { id: 'leads', label: 'Leads with contact details and stage', on: true },
-  { id: 'purchases', label: 'Purchases (items, amount, weight, bill no.)', on: true },
-  { id: 'tasks', label: 'Tasks', on: true },
-  { id: 'calendar', label: 'Site visits and calendar items', on: true },
-  { id: 'meta', label: 'Campaign numbers from Meta', on: true },
-  { id: 'activity', label: 'Full activity history (messages sent, calls)', on: false },
-]
 
 const SHEET_LAYOUTS = [
   { id: 'all', label: 'One tab with all leads' },
@@ -28,20 +18,44 @@ const SHEET_LAYOUTS = [
 
 const DATE: Record<string, Period> = { Today: 'today', 'This week': 'week', 'This month': 'month', Everything: 'all' }
 
-/** Everything that has happened to the data: backups, exports, imports. */
-const HISTORY: { when: string; what: string; detail: string; by: string; ok: boolean }[] = []
+/** Paste into the Google Sheet: Extensions → Apps Script, then Deploy → New deployment → Web app, access "Anyone". */
+const SCRIPT = `function doPost(e) {
+  var tabs = JSON.parse(e.postData.contents).tabs
+  var book = SpreadsheetApp.getActiveSpreadsheet()
+  for (var name in tabs) {
+    var rows = tabs[name]
+    var sheet = book.getSheetByName(name) || book.insertSheet(name)
+    sheet.clearContents()
+    if (!rows.length) continue
+    var width = Math.max.apply(null, rows.map(function (r) { return r.length }))
+    sheet.getRange(1, 1, rows.length, width).setValues(rows.map(function (r) {
+      return r.concat(new Array(width - r.length).fill(''))
+    }))
+  }
+  return ContentService.createTextOutput(JSON.stringify({ ok: true })).setMimeType(ContentService.MimeType.JSON)
+}`
 
-export default function SyncData({ moved }: { moved: Record<string, Stage> }) {
+const when = (iso: string) =>
+  iso ? new Date(iso).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : 'Never'
+
+export default function SyncData() {
+  useCrm()
+  const sheet = DOC.settings.sheet
   const [busy, setBusy] = useState(false)
   const [toast, setToast] = useState<string | null>(null)
-  const [history, setHistory] = useState(HISTORY)
-  const [lastBackup, setLastBackup] = useState('Never')
-  const [auto, setAuto] = useState(true)
-  const [often, setOften] = useState('Every change, within a minute')
-  const [parts, setParts] = useState(() =>
-    Object.fromEntries(BACKUP_PARTS.map((p) => [p.id, p.on])),
-  )
-  const [layout, setLayout] = useState('campaign')
+  const [url, setUrl] = useState(sheet.url)
+  const [showScript, setShowScript] = useState(!sheet.url)
+  const setSheet = (patch: Partial<typeof sheet>) => {
+    const err = save([{ t: 'settings', patch: { sheet: { ...sheet, ...patch } } }])
+    if (err) setToast(err)
+  }
+  const connected = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(sheet.url)
+  const backupNow = async () => {
+    setBusy(true)
+    const err = await sheetBackup(backupTabs())
+    setBusy(false)
+    setToast(err ?? 'Backup finished. The sheet is up to date.')
+  }
   const [f, setF] = useState({
     campaign: 'All campaigns',
     adset: 'All ad sets',
@@ -59,7 +73,7 @@ export default function SyncData({ moved }: { moved: Record<string, Stage> }) {
   /** The leads the chosen export filters match. */
   const matching = useMemo(
     () =>
-      LEADS.map((l) => (moved[l.id] ? { ...l, stage: moved[l.id] } : l)).filter(
+      LEADS.filter(
       (l) =>
         inPeriod(l, DATE[f.date] ?? 'all') &&
         (f.campaign === 'All campaigns' || l.campaign === f.campaign) &&
@@ -70,28 +84,17 @@ export default function SyncData({ moved }: { moved: Record<string, Stage> }) {
         (f.rep === 'Everyone' || l.rep === f.rep) &&
         (f.collection === 'All collections' || l.collection === f.collection),
       ),
-    [f, moved],
+    [f, DOC],
   )
   const matched = matching.length
   const log = (what: string, detail: string, note: string) => {
-    setHistory((h) => [{ when: `Today, ${new Date().toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })}`, what, detail, by: 'Owner', ok: true }, ...h])
+    save([{ t: 'history', entry: { what, detail, ok: true } }])
     setToast(note)
   }
   const exportNow = () => {
     const csv = format === 'CSV'
-    download([EXPORT_COLUMNS, ...matching.map((l) => leadRow(l, moved))], `leads-${new Date().toISOString().slice(0, 10)}`, csv ? 'csv' : 'xlsx')
+    download([EXPORT_COLUMNS, ...matching.map((l) => leadRow(l))], `leads-${new Date().toISOString().slice(0, 10)}`, csv ? 'csv' : 'xlsx')
     log('Export', `${f.campaign} · ${f.date} · ${matched} leads · ${format}`, `Downloaded ${matched} leads as ${csv ? 'CSV' : 'Excel'}.`)
-  }
-
-  const run = (note: string, what: string, detail: string) => {
-    setBusy(true)
-    // ponytail: export is simulated (no file is written); build a CSV download when needed.
-    window.setTimeout(() => {
-      setBusy(false)
-      if (what === 'Automatic backup') setLastBackup('Just now')
-      setHistory((h) => [{ when: 'Just now', what, detail, by: 'Owner', ok: true }, ...h])
-      setToast(note)
-    }, 900)
   }
 
   return (
@@ -106,62 +109,79 @@ export default function SyncData({ moved }: { moved: Record<string, Stage> }) {
           <div>
             <h2 className="m-0 flex flex-wrap items-center gap-2 text-[15px] font-bold">
               Google Sheets backup
-              <Pill tone="bg-[#EFEEED] text-[#52504D]">Not connected</Pill>
+              <Pill tone={connected ? 'bg-[#DCF5E3] text-good' : 'bg-[#EFEEED] text-[#52504D]'}>{connected ? 'Connected' : 'Not connected'}</Pill>
             </h2>
-            <p className="mt-1.5 mb-0 text-[13px] text-ink-soft">No Google Sheet is connected yet.</p>
-            <p className="mt-1 mb-0 text-xs text-ink-mute">Last backup: {lastBackup}</p>
+            <p className="mt-1.5 mb-0 text-[13px] text-ink-soft">
+              {connected ? 'Each backup clears the tabs it writes and copies the CRM data in fresh.' : 'Connect a Google Sheet in two minutes: steps below.'}
+            </p>
+            <p className="mt-1 mb-0 text-xs text-ink-mute">Last backup: {when(sheet.last)}</p>
           </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <a
-              href="https://docs.google.com/spreadsheets"
-              target="_blank"
-              rel="noreferrer"
-              className="flex min-h-10 items-center rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink no-underline"
-            >
-              Open Google Sheet
-            </a>
-            <button
-              type="button"
-              disabled
-              onClick={() => run('Backup finished. The sheet is up to date.', 'Automatic backup', '')}
-              className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-wait disabled:opacity-60"
-            >
-              <IconSync />
-              {busy ? 'Working…' : 'Back up now'}
-            </button>
-          </div>
+          <button
+            type="button"
+            disabled={!connected || busy}
+            onClick={backupNow}
+            className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <IconSync />
+            {busy ? 'Backing up…' : 'Back up now'}
+          </button>
         </header>
 
-        <div className="grid gap-x-8 gap-y-5 border-t border-line-soft pt-4 [grid-template-columns:repeat(auto-fit,minmax(230px,1fr))]">
-          <div className="flex flex-col gap-2">
-            <label className="flex cursor-pointer items-start gap-2">
+        <div className="flex flex-col gap-2 border-t border-line-soft pt-4">
+          <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
+            Apps Script web app URL
+            <span className="flex flex-wrap gap-2">
               <input
-                type="checkbox"
-                checked={auto}
-                onChange={(e) => setAuto(e.target.checked)}
-                className="mt-0.5 h-4 w-4 cursor-pointer accent-plum"
+                value={url}
+                onChange={(e) => setUrl(e.target.value.trim())}
+                placeholder="https://script.google.com/macros/s/…/exec"
+                className="min-h-10 min-w-0 flex-1 rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
               />
-              <span>
-                <span className="block text-[13px] font-semibold text-ink">Automatic backup</span>
-                <span className="block text-xs text-ink-mute">
-                  Copies CRM data to the sheet without anyone clicking
-                </span>
-              </span>
-            </label>
-            <div className={auto ? '' : 'opacity-50'}>
-              <Select
-                label="How often"
-                value={often}
-                options={[
-                  'Every change, within a minute',
-                  'Every hour',
-                  'Once a day, at 11:45 PM',
-                ]}
-                wide
-                onChange={setOften}
-              />
+              <button
+                type="button"
+                disabled={url === sheet.url}
+                onClick={() => {
+                  if (url && !/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return setToast('That is not an Apps Script web app URL. It ends in /exec.')
+                  setSheet({ url })
+                  setToast(url ? 'Sheet connected. Run a backup to check it.' : 'Sheet disconnected.')
+                }}
+                className="min-h-10 cursor-pointer rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink disabled:opacity-50"
+              >
+                Save
+              </button>
+            </span>
+          </label>
+          <button type="button" onClick={() => setShowScript(!showScript)} className="w-fit cursor-pointer border-0 bg-transparent p-0 text-[13px] font-semibold text-plum underline">
+            {showScript ? 'Hide setup steps' : 'How to connect a sheet'}
+          </button>
+          {showScript ? (
+            <div className="flex flex-col gap-2 rounded-[10px] bg-well p-3 text-[13px] text-ink-soft">
+              <ol className="m-0 flex flex-col gap-1 pl-5">
+                <li>Open (or create) the Google Sheet for backups.</li>
+                <li>Extensions → Apps Script. Replace the code with the script below and save.</li>
+                <li>Deploy → New deployment → type “Web app”. Execute as “Me”, access “Anyone”. Deploy and allow access.</li>
+                <li>Copy the web app URL (ends in /exec), paste it above and press Save.</li>
+              </ol>
+              <pre className="m-0 max-h-56 overflow-auto rounded-lg bg-surface p-3 text-[11px] leading-4 text-ink">{SCRIPT}</pre>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard.writeText(SCRIPT).then(() => setToast('Script copied.'), () => setToast('Could not copy.'))}
+                className="min-h-9 w-fit cursor-pointer rounded-lg border border-line bg-surface px-3 text-[13px] font-semibold text-ink"
+              >
+                Copy script
+              </button>
             </div>
-          </div>
+          ) : null}
+        </div>
+
+        <div className="grid gap-x-8 gap-y-5 border-t border-line-soft pt-4 [grid-template-columns:repeat(auto-fit,minmax(230px,1fr))]">
+          <label className="flex cursor-pointer items-start gap-2">
+            <input type="checkbox" checked={sheet.auto} onChange={(e) => setSheet({ auto: e.target.checked })} className="mt-0.5 h-4 w-4 cursor-pointer accent-plum" />
+            <span>
+              <span className="block text-[13px] font-semibold text-ink">Automatic backup, every hour</span>
+              <span className="block text-xs text-ink-mute">Runs while you have the CRM open in a browser.</span>
+            </span>
+          </label>
 
           <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
             <legend className="mb-1 p-0 text-[13px] font-semibold text-ink">What to back up</legend>
@@ -169,8 +189,8 @@ export default function SyncData({ moved }: { moved: Record<string, Stage> }) {
               <label key={p.id} className="flex cursor-pointer items-start gap-2 text-[13px]">
                 <input
                   type="checkbox"
-                  checked={parts[p.id]}
-                  onChange={(e) => setParts((s) => ({ ...s, [p.id]: e.target.checked }))}
+                  checked={partOn(p.id)}
+                  onChange={(e) => setSheet({ parts: { ...sheet.parts, [p.id]: e.target.checked } })}
                   className="mt-0.5 h-4 w-4 cursor-pointer accent-plum"
                 />
                 {p.label}
@@ -179,24 +199,13 @@ export default function SyncData({ moved }: { moved: Record<string, Stage> }) {
           </fieldset>
 
           <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-            <legend className="mb-1 p-0 text-[13px] font-semibold text-ink">
-              How the sheet is arranged
-            </legend>
+            <legend className="mb-1 p-0 text-[13px] font-semibold text-ink">How the leads are arranged</legend>
             {SHEET_LAYOUTS.map((l) => (
               <label key={l.id} className="flex cursor-pointer items-center gap-2 text-[13px]">
-                <input
-                  type="radio"
-                  name="sheet-layout"
-                  checked={layout === l.id}
-                  onChange={() => setLayout(l.id)}
-                  className="h-4 w-4 cursor-pointer accent-plum"
-                />
+                <input type="radio" name="sheet-layout" checked={sheet.layout === l.id} onChange={() => setSheet({ layout: l.id })} className="h-4 w-4 cursor-pointer accent-plum" />
                 {l.label}
               </label>
             ))}
-            <p className="mt-1 mb-0 text-xs text-ink-mute">
-              Deleted leads move to a “Deleted” tab instead of disappearing.
-            </p>
           </fieldset>
         </div>
       </Card>
@@ -282,16 +291,16 @@ export default function SyncData({ moved }: { moved: Record<string, Stage> }) {
               </tr>
             </thead>
             <tbody>
-              {history.length === 0 ? (
+              {DOC.history.length === 0 ? (
                 <tr className="border-t border-line-soft">
                   <td colSpan={5} className="px-5 py-4 text-center text-ink-mute">
                     No backups, exports or imports yet.
                   </td>
                 </tr>
               ) : null}
-              {history.map((h, i) => (
+              {DOC.history.map((h, i) => (
                 <tr key={i} className="border-t border-line-soft">
-                  <td className="px-5 py-3 whitespace-nowrap font-medium text-plum">{h.when}</td>
+                  <td className="px-5 py-3 whitespace-nowrap font-medium text-plum">{when(h.at)}</td>
                   <td className="px-3 py-3 whitespace-nowrap font-semibold">{h.what}</td>
                   <td className="px-3 py-3 text-ink-soft">{h.detail}</td>
                   <td className="px-3 py-3 whitespace-nowrap text-ink-soft">{h.by}</td>

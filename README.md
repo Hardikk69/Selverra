@@ -26,9 +26,42 @@ Genuine / Doubtful / Not genuine, and reasons. Scores are kept in
 details or messages change, so only new or changed leads cost a model call. It is a warning only: nothing moves stage on its own.
 Check: `node --experimental-strip-types server/score.check.ts`.
 
-Reps, tasks, visits, the team and stage changes have no Meta source and stay
-empty until the CRM has a backend. `/api/meta` runs under `npm run dev` and
-`npm run preview` only; a production host needs its own server for it.
+## CRM data (shared by the whole team)
+
+Stages, owners, notes, calls, purchases, store visits, tasks, added leads and
+settings live in one JSON document under the KV key `crm` (`server/crm.ts`).
+The Worker serves it; under `npm run dev` a Vite middleware does the same with
+an in-memory stand-in.
+
+- `GET /api/crm`: the document as the signed-in user may see it (own leads only
+  on "Only their own", phones masked when switched off). Runs auto-assignment
+  and the unassigned-lead alert first.
+- `POST /api/crm` `{ ops: [...] }`: up to 500 edits. The same `applyOps`
+  runs in the browser (instant) and on the server (final say), so permission
+  rules and automatic tasks are one piece of code. A refused edit returns 403
+  with the reason and the current document.
+- `POST /api/sheet` (owner only): sends every tab to a Google Apps Script web
+  app (`https://script.google.com/macros/s/.../exec`) that rewrites the sheet.
+  Setup steps and the script are on Sync Data.
+
+Automatic tasks (Tasks page rules): a call outcome or stage move makes the next
+task; "No answer" walks Call 1, 2, 3 then No reply; a visit adds a confirm call
+2 hours before; no-shows and "left without buying" get a next-day call; a sale
+closes open tasks and books a thank-you call.
+
+Lead assignment (Settings): turns (round robin over the pool, skipping paused
+people and anyone at their daily cap, reassigning if not contacted in time) or
+manual. Leads waiting past the alert time get a manager task and a dashboard
+banner.
+
+Access (Settings, Teams & access) is enforced on the server: each team's
+`section.open`, `section.scope` and action switches decide pages, which leads
+and tasks are sent, and which edits are allowed. Owners can do everything.
+
+Check: `node --experimental-strip-types server/crm.check.ts`.
+
+`/api/meta` runs under `npm run dev` and `npm run preview` only; a production
+host needs its own server for it.
 
 ## Run
 
@@ -50,9 +83,11 @@ Routes are hash-based (`#/leads`), so no router dependency.
 | `#/lead` | Lead detail: source, form answers, history, stage change |
 | `#/campaigns` | Campaign overview with spend, cost per lead, sales value |
 | `#/campaign` | Campaign detail: ad sets and ads |
-| `#/tasks` | Tasks grouped overdue / today / later |
+| `#/tasks` | Tasks grouped overdue / today / later, automatic task rules |
+| `#/visits` | Store visits: confirm, check in, walk-ins, no-shows, outcome |
+| `#/reports` | Funnel, lead volume, spend vs sales, salesperson leaderboard |
 | `#/calendar` | Week and list view of what is booked |
-| `#/sync` | Meta sync status, lead forms, sync history |
+| `#/sync` | Meta sync status, Google Sheets backup, sync history |
 | `#/settings` | Teams, people, and what each role can do |
 
 Use the "Preview as" switch on the dashboard to change role. A salesperson

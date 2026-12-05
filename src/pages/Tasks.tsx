@@ -2,42 +2,14 @@ import { useState, type FormEvent } from 'react'
 import type { Route } from '../components/Shell'
 import { IconPlus } from '../components/icons'
 import { Avatar, Card, PageHead, Select, Toast } from '../components/ui'
+import { AUTO_RULES, can, DOC, save, useCrm } from '../data/db'
+import { SESSION } from '../data/auth'
 import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, dayIso, saveTasks, taskWhen } from '../data/store'
 import { TASK_CHIP, avatar, type Task, type TaskType } from '../data/types'
 
 const TYPES: TaskType[] = ['Call', 'Message', 'Site visit', 'Future contact', 'Other']
 
-/** The automations the CRM runs on its own, grouped by when they fire.
- *  Toggles are local-only for now. */
-const AUTO_GROUPS: { group: string; rules: { title: string; sub: string }[] }[] = [
-  {
-    group: 'When a lead arrives',
-    rules: [
-      { title: 'New lead is assigned', sub: 'First message or call task, due in 15 minutes' },
-      { title: 'Lead unassigned for 30 minutes', sub: 'Task for the manager to assign it' },
-    ],
-  },
-  {
-    group: 'While chasing',
-    rules: [
-      { title: 'Lead moves to Messaged', sub: 'Call task for the next working day' },
-      { title: 'A call is not answered', sub: 'Next call task after 1 day, up to Call 4, then No reply' },
-    ],
-  },
-  {
-    group: 'Around a visit or a date',
-    rules: [
-      { title: 'Site visit is booked', sub: 'Visit task at that time, plus a confirm call task 2 hours before' },
-      { title: 'Lead moves to Future contact', sub: 'Task on the chosen date, also shown in the Calendar' },
-    ],
-  },
-  {
-    group: 'After the sale',
-    rules: [{ title: 'Lead moves to Purchased', sub: 'Thank you call task after 3 days' }],
-  },
-]
-
-const AUTO_RULES = AUTO_GROUPS.flatMap((g) => g.rules)
+const AUTO_LIST = AUTO_RULES.flatMap((g) => g.rules)
 
 /** The next round hour from now, as HH:MM: a sensible default due time. */
 const nextHour = () => `${String(Math.min(new Date().getHours() + 1, 23)).padStart(2, '0')}:00`
@@ -54,19 +26,19 @@ const dayLabel = (iso: string) => {
 }
 
 export default function Tasks({ go }: { go: (r: Route) => void }) {
-  const [list, setList] = useState<Task[]>(() => [...TASKS])
+  useCrm()
+  const list = TASKS
   const [whose, setWhose] = useState('Everyone')
   const [form, setForm] = useState(BLANK)
   const [toast, setToast] = useState<{ text: string; undo?: Task[] } | null>(null)
-  const [auto, setAuto] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(AUTO_RULES.map((r) => [r.title, true])),
-  )
+  const auto = DOC.settings.auto
+  const rulesOk = SESSION.user!.role !== 'sales' || can('tasks.rules') === true
 
   const commit = (next: Task[], text?: string) => {
-    const before = list
-    saveTasks(next)
-    setList(next)
-    if (text) setToast({ text, undo: before })
+    const before = [...list]
+    const err = saveTasks(next)
+    if (err) setToast({ text: err })
+    else if (text) setToast({ text, undo: before })
   }
 
   const add = (e: FormEvent) => {
@@ -80,7 +52,8 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
       title,
       lead,
       context: '',
-      rep: form.rep.trim() || 'Unassigned',
+      rep: form.rep.trim() || SESSION.user!.name,
+      leadId: LEADS.find((l) => l.name === lead)?.id,
       done: false,
       date: form.date,
       at: form.at,
@@ -102,8 +75,8 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
   }
   const remove = (t: Task) => commit(list.filter((x) => x.id !== t.id), `Deleted: ${t.title}`)
 
-  const openLead = (name: string) => {
-    const l = LEADS.find((x) => x.name === name)
+  const openLead = (name: string, id?: string) => {
+    const l = LEADS.find((x) => (id ? x.id === id : x.name === name))
     if (!l) return
     OPEN_LEAD.id = l.id
     go('lead')
@@ -122,7 +95,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
     return m
   }, {})
   const people = [...new Set([...SALESPEOPLE, ...list.map((t) => t.rep)])].filter((r) => r && r !== 'Unassigned')
-  const autoOn = Object.values(auto).filter(Boolean).length
+  const autoOn = AUTO_LIST.filter((r) => auto[r.id] !== false).length
 
   const ctl = 'min-h-9 rounded-lg border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
   const chip = (on: boolean) =>
@@ -158,7 +131,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             <span className={`rounded-md px-1.5 py-px text-[11px] font-semibold ${TASK_CHIP[t.type]}`}>{t.type}</span>
             {t.lead ? (
               LEADS.some((l) => l.name === t.lead) ? (
-                <button type="button" onClick={() => openLead(t.lead)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-plum underline">
+                <button type="button" onClick={() => openLead(t.lead, t.leadId)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-plum underline">
                   {t.lead}
                 </button>
               ) : (
@@ -329,18 +302,18 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
         <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 select-none">
           <span>
             <span className="block text-sm font-semibold text-ink">Automatic follow-ups</span>
-            <span className="block text-xs text-ink-mute">Tasks the CRM creates on its own · {autoOn} of {AUTO_RULES.length} on</span>
+            <span className="block text-xs text-ink-mute">Tasks the CRM creates on its own · {autoOn} of {AUTO_LIST.length} on</span>
           </span>
           <span aria-hidden="true" className="text-ink-mute transition-transform group-open:rotate-180">▾</span>
         </summary>
         <div className="grid gap-x-8 border-t border-line-soft px-5 py-2 md:grid-cols-2">
-          {AUTO_GROUPS.map((g) => (
+          {AUTO_RULES.map((g) => (
             <section key={g.group} className="flex flex-col py-2">
               <h3 className="m-0 py-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase">{g.group}</h3>
               {g.rules.map((r) => {
-                const isOn = !!auto[r.title]
+                const isOn = auto[r.id] !== false
                 return (
-                  <label key={r.title} className="flex cursor-pointer items-center gap-3 py-2">
+                  <label key={r.id} className="flex cursor-pointer items-center gap-3 py-2">
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                       <span className={`text-[13px] font-semibold ${isOn ? 'text-ink' : 'text-ink-mute'}`}>{r.title}</span>
                       <span className="text-xs text-ink-soft">{r.sub}</span>
@@ -348,7 +321,11 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
                     <input
                       type="checkbox"
                       checked={isOn}
-                      onChange={() => setAuto((a) => ({ ...a, [r.title]: !a[r.title] }))}
+                      disabled={!rulesOk}
+                      onChange={() => {
+                        const err = save([{ t: 'settings', patch: { auto: { [r.id]: !isOn } } }])
+                        if (err) setToast({ text: err })
+                      }}
                       className="peer sr-only"
                     />
                     <span
@@ -377,7 +354,6 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
                   label: 'Undo',
                   run: () => {
                     saveTasks(toast.undo!)
-                    setList(toast.undo!)
                     setToast(null)
                   },
                 }

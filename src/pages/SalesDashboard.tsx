@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
+import { SESSION } from '../data/auth'
 import { Bar, Card, CardHead, PageHead, PeriodChips, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
 import { LEADS, OPEN_LEAD, PERIOD_LABEL, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
@@ -24,26 +25,37 @@ export default function SalesDashboard({
   const [toast, setToast] = useState<string | null>(null)
   const [done, setDone] = useState<Record<string, boolean>>({})
 
-  const fresh = LEADS.find((l) => l.stage === 'New lead')
-  const plan = TASKS.filter((t) => t.due === 'today').map((t) => ({
+  // A salesperson sees only their own work. The owner previewing this view sees everyone's.
+  const me = SESSION.user!
+  const isMine = (rep: string) => me.role !== 'sales' || rep === me.name
+  const myLeads = LEADS.filter((l) => isMine(l.rep))
+  const myTasks = TASKS.filter((t) => isMine(t.rep))
+  const myVisits = VISITS.filter((v) => isMine(v.rep))
+
+  const fresh = myLeads.find((l) => l.stage === 'New lead')
+  const plan = myTasks.filter((t) => t.due === 'today').map((t) => ({
     ...t,
     done: done[t.id] ?? t.done,
     flag: '',
   }))
 
   const doneCount = plan.filter((p) => p.done).length
-  const mine = LEADS.filter((l) => inPeriod(l, period))
+  const mine = myLeads.filter((l) => inPeriod(l, period))
   const visits = mine.filter((l) => l.stage === 'Visit scheduled').length
   const pipeline = STAGES.map((stage) => ({ stage, count: mine.filter((l) => l.stage === stage).length })).filter(
     (p) => p.count > 0,
   )
   const pipeMax = Math.max(0, ...pipeline.map((p) => p.count)) || 1
 
-  const upcoming = TASKS.filter((t) => t.due === 'upcoming').slice(0, 5)
+  const upcoming = myTasks.filter((t) => t.due === 'upcoming').slice(0, 5)
+  const overdue = myTasks.filter((t) => t.due === 'overdue' && !t.done).length
 
   return (
     <>
-      <PageHead title={GREETING} sub={`Here's your day · ${TODAY}`}>
+      <PageHead
+        title={me.role === 'sales' ? `${GREETING}, ${me.name.split(' ')[0]}` : GREETING}
+        sub={`Here's your day · ${TODAY}`}
+      >
         <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
@@ -104,9 +116,15 @@ export default function SalesDashboard({
         </Card>
         <Stat
           label="Store visits today"
-          value={String(VISITS.length)}
-          note={VISITS.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'}
+          value={String(myVisits.length)}
+          note={myVisits.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'}
           noteTone="soft"
+        />
+        <Stat
+          label="Overdue follow-ups"
+          value={String(overdue)}
+          note={overdue ? 'Do these first' : 'All caught up'}
+          noteTone={overdue ? 'bad' : 'good'}
         />
         <Stat
           label={`Visits scheduled ${PERIOD_LABEL[period]}`}

@@ -73,6 +73,10 @@ export interface Task {
   /** 24h HH:MM. */
   at?: string
   urgent?: boolean
+  /** The lead it is for, when there is one. */
+  leadId?: string
+  /** The automatic rule that made it (AUTO_RULES id). */
+  auto?: string
 }
 
 export interface Campaign {

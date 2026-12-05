@@ -1,0 +1,560 @@
+// Dialogs that save CRM edits: a stage move that needs a detail (purchase, visit time, follow-up
+// date), bulk assign and bulk stage change.
+import { useState, type FormEvent } from 'react'
+import { DOC, OUTCOMES, save, type Op } from '../data/db'
+import { SESSION } from '../data/auth'
+import { LEADS, SALESPEOPLE, dayIso } from '../data/store'
+import { COLLECTIONS, SOURCES, STAGES, type Lead, type Stage, type TaskType } from '../data/types'
+import { Modal } from './LeadIO'
+import { Segmented } from './ui'
+
+const INPUT = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
+const LABEL = 'flex flex-col gap-1 text-xs font-medium text-ink-mute'
+const PRIMARY = 'min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-sm font-semibold text-white disabled:opacity-50'
+const PLAIN = 'min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-sm font-semibold text-ink-soft'
+
+/** Stages that ask for a detail before the move is saved. */
+export const NEEDS_DETAIL: Stage[] = ['Purchased', 'Visit scheduled', 'Future contact']
+
+/** Move a lead, or say which dialog to open first. Returns an error, 'detail', or null when saved. */
+export function moveLead(l: Lead, to: Stage): string | null {
+  if (l.stage === to) return null
+  if (NEEDS_DETAIL.includes(to)) return 'detail'
+  return save([{ t: 'lead', id: l.id, name: l.name, patch: { stage: to } }])
+}
+
+function Buttons({ busy, label, onClose }: { busy?: boolean; label: string; onClose: () => void }) {
+  return (
+    <div className="flex justify-end gap-2">
+      <button type="button" className={PLAIN} onClick={onClose}>
+        Cancel
+      </button>
+      <button type="submit" className={PRIMARY} disabled={busy}>
+        {label}
+      </button>
+    </div>
+  )
+}
+
+/**
+ * Move leads to a stage, asking for what it needs. With no `to`, a stage picker shows (bulk);
+ * Purchased and Visit scheduled are one lead at a time, so bulk leaves them out.
+ */
+export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?: Stage; onClose: () => void; onDone: (msg: string) => void }) {
+  const one = leads.length === 1
+  const [stage, setStage] = useState<Stage>(to ?? 'Messaged')
+  const [err, setErr] = useState('')
+  const [p, setP] = useState({ items: '', weight: '', amount: '', bill: '' })
+  const [visitAt, setVisitAt] = useState(`${dayIso(1)}T11:00`)
+  const [followDate, setFollowDate] = useState(dayIso(7))
+  const options = one ? STAGES : STAGES.filter((s) => s !== 'Purchased' && s !== 'Visit scheduled')
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const patch: Extract<Op, { t: 'lead' }>['patch'] = { stage }
+    if (stage === 'Purchased') patch.purchase = { items: p.items, weight: p.weight, amount: Number(p.amount.replace(/[^\d.]/g, '')), bill: p.bill }
+    if (stage === 'Visit scheduled') patch.visitAt = visitAt
+    if (stage === 'Future contact') patch.followDate = followDate
+    const error = save(leads.filter((l) => l.stage !== stage || stage === 'Visit scheduled').map((l): Op => ({ t: 'lead', id: l.id, name: l.name, patch })))
+    if (error) return setErr(error)
+    onDone(one ? `${leads[0].name} moved to ${stage}.` : `${leads.length} leads moved to ${stage}.`)
+  }
+
+  const title = to ? `${leads[0].name}: ${to}` : `Change stage of ${leads.length} lead${one ? '' : 's'}`
+  return (
+    <Modal title={title} onClose={onClose}>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        {!to ? (
+          <label className={LABEL}>
+            New stage
+            <select className={INPUT} value={stage} onChange={(e) => setStage(e.target.value as Stage)}>
+              {options.map((s) => (
+                <option key={s}>{s}</option>
+              ))}
+            </select>
+            {!one ? <span className="font-normal">Purchased and Visit scheduled are set one lead at a time.</span> : null}
+          </label>
+        ) : null}
+        {stage === 'Purchased' ? (
+          <div className="grid grid-cols-2 gap-3">
+            <label className={`${LABEL} col-span-2`}>
+              What they bought
+              <input className={INPUT} required value={p.items} onChange={(e) => setP({ ...p, items: e.target.value })} placeholder="Bridal choker set, 2 bangles" />
+            </label>
+            <label className={LABEL}>
+              Weight
+              <input className={INPUT} value={p.weight} onChange={(e) => setP({ ...p, weight: e.target.value })} placeholder="42.5 g" />
+            </label>
+            <label className={LABEL}>
+              Amount (₹)
+              <input className={INPUT} required inputMode="decimal" value={p.amount} onChange={(e) => setP({ ...p, amount: e.target.value })} placeholder="185000" />
+            </label>
+            <label className={`${LABEL} col-span-2`}>
+              Bill number
+              <input className={INPUT} value={p.bill} onChange={(e) => setP({ ...p, bill: e.target.value })} placeholder="SV-2026-0142" />
+            </label>
+          </div>
+        ) : null}
+        {stage === 'Visit scheduled' ? (
+          <label className={LABEL}>
+            Visit date and time
+            <input type="datetime-local" className={INPUT} required value={visitAt} onChange={(e) => setVisitAt(e.target.value)} />
+            <span className="font-normal">Adds a visit task, and a call to confirm 2 hours before.</span>
+          </label>
+        ) : null}
+        {stage === 'Future contact' ? (
+          <label className={LABEL}>
+            Contact them again on
+            <input type="date" className={INPUT} required min={dayIso()} value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
+          </label>
+        ) : null}
+        {err ? (
+          <p role="alert" className="m-0 text-sm text-bad">
+            {err}
+          </p>
+        ) : null}
+        <Buttons label="Save" onClose={onClose} />
+      </form>
+    </Modal>
+  )
+}
+
+type Method = 'manual' | 'group' | 'filter' | 'turns' | 'quota'
+const METHODS: { id: Method; label: string; hint: string }[] = [
+  { id: 'manual', label: 'Manual', hint: 'Give the leads you ticked to one salesperson.' },
+  { id: 'group', label: 'Group', hint: 'Hand a whole campaign or collection to one salesperson.' },
+  { id: 'filter', label: 'Filter', hint: 'Match leads by source, stage or collection, then assign them all.' },
+  { id: 'turns', label: 'Round-robin', hint: 'Share the leads out evenly, one each in turn.' },
+  { id: 'quota', label: 'Quota', hint: 'Set how many leads each salesperson gets.' },
+]
+const plural = (n: number) => `${n} lead${n === 1 ? '' : 's'}`
+
+/**
+ * Assign leads: the ticked ones to one person, a whole campaign or collection, everything matching
+ * a filter, or share a pool out by turns or by quota. Open tasks move with the lead.
+ */
+export function AssignDialog({ leads, onClose, onDone }: { leads: Lead[]; onClose: () => void; onDone: (msg: string) => void }) {
+  const n = leads.length
+  const [method, setMethod] = useState<Method>(n ? 'manual' : 'turns')
+  const [rep, setRep] = useState('')
+  const [override, setOverride] = useState(false)
+  const [group, setGroup] = useState('')
+  const [f, setF] = useState({ source: '', stage: '', collection: '', unassigned: true })
+  const [pool, setPool] = useState<'selected' | 'unassigned'>(n ? 'selected' : 'unassigned')
+  const [turns, setTurns] = useState<string[]>([])
+  const [quota, setQuota] = useState<Record<string, number>>({})
+  const [err, setErr] = useState('')
+
+  const load = (r: string) => LEADS.filter((l) => l.rep === r).length
+  const unassigned = LEADS.filter((l) => l.rep === 'Unassigned')
+  const poolLeads = pool === 'selected' ? leads : unassigned
+  const groups = [...new Set(LEADS.flatMap((l) => [l.campaign !== 'No campaign' ? `Campaign: ${l.campaign}` : '', l.collection !== '—' ? `Collection: ${l.collection}` : '']))].filter(Boolean).sort()
+  const inGroup = group ? LEADS.filter((l) => group === `Campaign: ${l.campaign}` || group === `Collection: ${l.collection}`) : []
+  const matched = LEADS.filter(
+    (l) => (!f.source || l.source === f.source) && (!f.stage || l.stage === f.stage) && (!f.collection || l.collection === f.collection) && (!f.unassigned || l.rep === 'Unassigned'),
+  )
+  const owned = leads.filter((l) => l.rep !== 'Unassigned' && l.rep !== rep)
+  const quotaTotal = Object.values(quota).reduce((s, q) => s + q, 0)
+
+  // Each method comes down to a list of (lead, salesperson) pairs, saved in one go: all or none.
+  const pairs = (): [Lead, string][] => {
+    if (method === 'manual') return leads.map((l) => [l, rep])
+    if (method === 'group') return inGroup.map((l) => [l, rep])
+    if (method === 'filter') return matched.map((l) => [l, rep])
+    if (method === 'turns') return poolLeads.map((l, i) => [l, turns[i % turns.length]])
+    const slots = Object.entries(quota).flatMap(([r, q]) => Array<string>(q).fill(r))
+    return poolLeads.slice(0, slots.length).map((l, i) => [l, slots[i]])
+  }
+  const count = { manual: n, group: inGroup.length, filter: matched.length, turns: poolLeads.length, quota: quotaTotal }[method]
+  const blocked =
+    !count ||
+    (['manual', 'group', 'filter'].includes(method) && !rep) ||
+    (method === 'turns' && turns.length < 2) ||
+    (method === 'quota' && quotaTotal > poolLeads.length) ||
+    (method === 'manual' && owned.length > 0 && !override)
+
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (blocked) return
+    const error = save(pairs().filter(([l, r]) => l.rep !== r).map(([l, r]): Op => ({ t: 'lead', id: l.id, name: l.name, patch: { rep: r } })))
+    if (error) return setErr(error)
+    onDone(
+      method === 'turns'
+        ? `${plural(count)} shared across ${turns.length} people.`
+        : method === 'quota'
+          ? `${plural(count)} shared out by quota.`
+          : rep === 'Unassigned'
+            ? `${plural(count)} unassigned.`
+            : `${plural(count)} assigned to ${rep}.`,
+    )
+  }
+  const pick = (r: string) => (setRep(r), setErr(''))
+  const poolPicker = (
+    <Segmented
+      label="Leads to share out"
+      value={pool}
+      onChange={setPool}
+      options={[...(n ? [{ id: 'selected' as const, label: `Selected (${n})` }] : []), { id: 'unassigned' as const, label: `All unassigned (${unassigned.length})` }]}
+    />
+  )
+
+  return (
+    <Modal title="Assign leads" onClose={onClose}>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <div className="overflow-x-auto">
+          <Segmented label="How to assign" value={method} onChange={(m) => (setMethod(m), setErr(''))} options={METHODS} />
+        </div>
+        <p className="m-0 -mt-2 text-xs text-ink-mute">{METHODS.find((m) => m.id === method)!.hint}</p>
+
+        {method === 'manual' ? (
+          <>
+            {n ? (
+              <p className="m-0 rounded-xl bg-chip px-3.5 py-3 text-[13px]">
+                <strong className="font-semibold">{plural(n)} selected</strong>
+                <span className="block truncate text-xs text-ink-mute">
+                  {leads.slice(0, 3).map((l) => l.name).join(', ')}
+                  {n > 3 ? ` +${n - 3} more` : ''}
+                </span>
+              </p>
+            ) : (
+              <p className="m-0 rounded-xl border border-dashed border-line p-4 text-center text-xs text-ink-mute">
+                No leads selected. Tick leads in the table first, or pick another way to assign.
+              </p>
+            )}
+            <RepList label="Assign to" reps={SALESPEOPLE} load={load} on={(r) => r === rep} onPick={pick} unassign />
+            {owned.length && rep ? (
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-xl bg-[#FEF3C7] p-3 text-xs text-[#7A4A06]">
+                <span className="flex-1">
+                  <strong>{plural(owned.length)}</strong> already {owned.length === 1 ? 'has' : 'have'} a salesperson. Move {owned.length === 1 ? 'it' : 'them'} anyway?
+                </span>
+                <input type="checkbox" className="size-4 accent-rail" checked={override} onChange={(e) => setOverride(e.target.checked)} />
+              </label>
+            ) : null}
+          </>
+        ) : null}
+
+        {method === 'group' ? (
+          <>
+            <label className={LABEL}>
+              Campaign or collection
+              <select className={INPUT} value={group} onChange={(e) => setGroup(e.target.value)}>
+                <option value="">Choose one</option>
+                {groups.map((g) => (
+                  <option key={g}>{g}</option>
+                ))}
+              </select>
+              {group ? <span className="font-normal">{plural(inGroup.length)} in this group</span> : null}
+            </label>
+            <RepList label="Assign to" reps={SALESPEOPLE} load={load} on={(r) => r === rep} onPick={pick} />
+          </>
+        ) : null}
+
+        {method === 'filter' ? (
+          <>
+            <div className="grid gap-3 sm:grid-cols-3">
+              {(
+                [
+                  ['source', 'Source', 'All sources', SOURCES],
+                  ['stage', 'Stage', 'All stages', STAGES],
+                  ['collection', 'Collection', 'All collections', COLLECTIONS],
+                ] as const
+              ).map(([k, label, all, opts]) => (
+                <label key={k} className={LABEL}>
+                  {label}
+                  <select className={INPUT} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })}>
+                    <option value="">{all}</option>
+                    {opts.map((o) => (
+                      <option key={o}>{o}</option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-ink-soft">
+              <input type="checkbox" className="size-4 accent-rail" checked={f.unassigned} onChange={(e) => setF({ ...f, unassigned: e.target.checked })} />
+              Only unassigned leads
+            </label>
+            <p className="m-0 rounded-xl bg-chip px-3.5 py-2.5 text-xs">
+              <strong className="text-ink">{plural(matched.length)}</strong> match
+              {matched.length ? `: ${matched.slice(0, 3).map((l) => l.name).join(', ')}${matched.length > 3 ? ` +${matched.length - 3} more` : ''}` : ''}
+            </p>
+            <RepList label="Assign to" reps={SALESPEOPLE} load={load} on={(r) => r === rep} onPick={pick} />
+          </>
+        ) : null}
+
+        {method === 'turns' ? (
+          <>
+            {poolPicker}
+            <RepList
+              label="People taking turns"
+              aside={turns.length > 1 ? `about ${Math.round(poolLeads.length / turns.length)} each` : 'Pick at least 2'}
+              reps={SALESPEOPLE}
+              load={load}
+              multi
+              on={(r) => turns.includes(r)}
+              onPick={(r) => setTurns((t) => (t.includes(r) ? t.filter((x) => x !== r) : [...t, r]))}
+            />
+          </>
+        ) : null}
+
+        {method === 'quota' ? (
+          <>
+            {poolPicker}
+            <div className="flex flex-col gap-2">
+              <span className="flex justify-between text-xs font-medium text-ink-mute">
+                Leads each
+                <span className={quotaTotal > poolLeads.length ? 'text-bad' : ''}>
+                  {quotaTotal} of {poolLeads.length} given out
+                </span>
+              </span>
+              <div className="max-h-64 divide-y divide-line-soft overflow-y-auto rounded-xl border border-line">
+                {SALESPEOPLE.map((r) => (
+                  <label key={r} className="flex items-center gap-3 px-3.5 py-2.5">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-[13px] font-semibold text-ink">{r}</span>
+                      <span className="text-xs text-ink-mute">{load(r)} leads now</span>
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      inputMode="numeric"
+                      aria-label={`Leads for ${r}`}
+                      value={quota[r] || ''}
+                      placeholder="0"
+                      onChange={(e) => setQuota({ ...quota, [r]: Math.max(0, parseInt(e.target.value, 10) || 0) })}
+                      className="min-h-9 w-20 rounded-lg border border-[#DCD5D1] bg-surface px-2.5 text-right text-[13px]"
+                    />
+                  </label>
+                ))}
+              </div>
+            </div>
+          </>
+        ) : null}
+
+        {err ? (
+          <p role="alert" className="m-0 text-sm text-bad">
+            {err}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-2">
+          <button type="button" className={PLAIN} onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className={PRIMARY} disabled={blocked}>
+            {method === 'turns' || method === 'quota' ? `Share out ${plural(count)}` : rep === 'Unassigned' ? `Unassign ${plural(count)}` : `Assign ${plural(count)}`}
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/** Salesperson picker with each person's current load. Radio by default, checkboxes when `multi`. */
+function RepList({ label, aside, reps, load, on, onPick, multi, unassign }: {
+  label: string
+  aside?: string
+  reps: string[]
+  load: (r: string) => number
+  on: (r: string) => boolean
+  onPick: (r: string) => void
+  multi?: boolean
+  unassign?: boolean
+}) {
+  const max = Math.max(1, ...reps.map(load))
+  const row = (r: string, sub: string, n?: number) => (
+    <button
+      key={r}
+      type="button"
+      role={multi ? 'checkbox' : 'radio'}
+      aria-checked={on(r)}
+      onClick={() => onPick(r)}
+      className={`flex w-full cursor-pointer items-center gap-3 border-0 px-3.5 py-2.5 text-left ${on(r) ? 'bg-chip' : 'bg-surface hover:bg-[#FAF8F7]'}`}
+    >
+      <span className="min-w-0 flex-1">
+        <span className="block truncate text-[13px] font-semibold text-ink">{r}</span>
+        <span className="text-xs text-ink-mute">{sub}</span>
+      </span>
+      {n !== undefined ? (
+        <span aria-hidden="true" className="hidden h-1.5 w-24 shrink-0 overflow-hidden rounded-full bg-chip sm:block">
+          <span className="block h-full rounded-full bg-ink-mute" style={{ width: `${(n / max) * 100}%` }} />
+        </span>
+      ) : null}
+      <span
+        aria-hidden="true"
+        className={`flex size-5 shrink-0 items-center justify-center border text-[11px] font-bold ${multi ? 'rounded-md' : 'rounded-full'} ${
+          on(r) ? 'border-rail bg-rail text-white' : 'border-[#C9C1BC] bg-surface'
+        }`}
+      >
+        {on(r) ? '✓' : ''}
+      </span>
+    </button>
+  )
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="flex justify-between text-xs font-medium text-ink-mute">
+        {label}
+        {aside ? <span className="font-normal">{aside}</span> : null}
+      </span>
+      {reps.length ? (
+        <div role={multi ? 'group' : 'radiogroup'} aria-label={label} className="max-h-64 divide-y divide-line-soft overflow-y-auto rounded-xl border border-line">
+          {unassign ? row('Unassigned', 'Remove the current salesperson') : null}
+          {reps.map((r) => row(r, `${load(r)} leads now`, load(r)))}
+        </div>
+      ) : (
+        <p className="m-0 rounded-xl border border-dashed border-line p-4 text-center text-xs text-ink-mute">No salespeople yet. Add them in Settings → People.</p>
+      )}
+    </div>
+  )
+}
+
+type Outcome = (typeof OUTCOMES)[number]
+const OUTCOME_NOTE: Record<Outcome, string> = {
+  'No answer': 'Moves to the next call stage and adds a call for tomorrow. The fourth miss is No reply.',
+  Talked: 'Moves to the next call stage.',
+  Messaged: 'A new lead moves to Messaged, with a call task for tomorrow.',
+  'Visit booked': 'Adds the visit, and a call to confirm 2 hours before.',
+  'Call later': 'Moves to Future contact, with a task on that date.',
+  'Not interested': 'Closes the open tasks.',
+}
+
+/** Log what happened on a call or message. The follow-up tasks are made by the CRM. */
+export function CallDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
+  const [outcome, setOutcome] = useState<Outcome>('No answer')
+  const [note, setNote] = useState('')
+  const [visitAt, setVisitAt] = useState(`${dayIso(1)}T11:00`)
+  const [followDate, setFollowDate] = useState(dayIso(7))
+  const [err, setErr] = useState('')
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const error = save([{ t: 'call', id: lead.id, name: lead.name, outcome, note, visitAt, followDate }])
+    if (error) return setErr(error)
+    onDone(`Logged: ${outcome}.`)
+  }
+  return (
+    <Modal title={`Log a call with ${lead.name}`} onClose={onClose}>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        {lead.phone !== 'No phone' && !lead.phone.includes('•') ? (
+          <a href={`tel:${lead.phone.replace(/[^\d+]/g, '')}`} className="w-fit text-sm font-semibold text-plum">
+            Call {lead.phone}
+          </a>
+        ) : null}
+        <fieldset className="m-0 grid grid-cols-2 gap-2 border-0 p-0 sm:grid-cols-3">
+          <legend className="mb-1 text-xs font-medium text-ink-mute">What happened</legend>
+          {OUTCOMES.map((o) => (
+            <label
+              key={o}
+              className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border px-3 text-[13px] font-semibold ${
+                outcome === o ? 'border-ink bg-chip text-ink' : 'border-[#DCD5D1] bg-surface text-ink-soft'
+              }`}
+            >
+              <input type="radio" name="outcome" className="accent-rail" checked={outcome === o} onChange={() => setOutcome(o)} />
+              {o}
+            </label>
+          ))}
+        </fieldset>
+        <p className="m-0 text-xs text-ink-mute">{OUTCOME_NOTE[outcome]}</p>
+        {outcome === 'Visit booked' ? (
+          <label className={LABEL}>
+            Visit date and time
+            <input type="datetime-local" className={INPUT} required value={visitAt} onChange={(e) => setVisitAt(e.target.value)} />
+          </label>
+        ) : null}
+        {outcome === 'Call later' ? (
+          <label className={LABEL}>
+            Contact them again on
+            <input type="date" className={INPUT} required min={dayIso()} value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
+          </label>
+        ) : null}
+        <label className={LABEL}>
+          Note (optional)
+          <input className={INPUT} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Wants rose gold, budget around ₹2 lakh" />
+        </label>
+        {err ? (
+          <p role="alert" className="m-0 text-sm text-bad">
+            {err}
+          </p>
+        ) : null}
+        <Buttons label="Save" onClose={onClose} />
+      </form>
+    </Modal>
+  )
+}
+
+const TYPES: TaskType[] = ['Call', 'Message', 'Site visit', 'Future contact', 'Other']
+
+/** A hand-made task for this lead. */
+export function TaskDialog({ lead, onClose, onDone, assign }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void; assign: boolean }) {
+  const [f, setF] = useState({ type: 'Call' as TaskType, title: '', date: dayIso(), at: '11:00', rep: lead.rep === 'Unassigned' ? SESSION.user!.name : lead.rep })
+  const [err, setErr] = useState('')
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const task = {
+      id: `t${Date.now().toString(36)}`, type: f.type, title: f.title.trim() || `${f.type}: ${lead.name}`, lead: lead.name, leadId: lead.id,
+      context: '', rep: assign ? f.rep : SESSION.user!.name, done: false, date: f.date, at: f.at,
+    }
+    const error = save([{ t: 'task', task }])
+    if (error) return setErr(error)
+    onDone(`Task added for ${f.date} at ${f.at}.`)
+  }
+  return (
+    <Modal title={`Task for ${lead.name}`} onClose={onClose}>
+      <form onSubmit={submit} className="grid grid-cols-2 gap-3">
+        <label className={LABEL}>
+          Type
+          <select className={INPUT} value={f.type} onChange={(e) => setF({ ...f, type: e.target.value as TaskType })}>
+            {TYPES.map((t) => (
+              <option key={t}>{t}</option>
+            ))}
+          </select>
+        </label>
+        <label className={LABEL}>
+          For
+          <select className={INPUT} value={f.rep} disabled={!assign} onChange={(e) => setF({ ...f, rep: e.target.value })}>
+            {[...new Set([f.rep, ...SALESPEOPLE])].map((s) => (
+              <option key={s}>{s}</option>
+            ))}
+          </select>
+        </label>
+        <label className={`${LABEL} col-span-2`}>
+          What to do
+          <input className={INPUT} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder={`${f.type}: ${lead.name}`} />
+        </label>
+        <label className={LABEL}>
+          Date
+          <input type="date" className={INPUT} required value={f.date} onChange={(e) => setF({ ...f, date: e.target.value })} />
+        </label>
+        <label className={LABEL}>
+          Time
+          <input type="time" className={INPUT} required value={f.at} onChange={(e) => setF({ ...f, at: e.target.value })} />
+        </label>
+        {err ? (
+          <p role="alert" className="col-span-2 m-0 text-sm text-bad">
+            {err}
+          </p>
+        ) : null}
+        <div className="col-span-2">
+          <Buttons label="Add task" onClose={onClose} />
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/** Owner and manager alert: leads nobody has picked up within the alert time. */
+export function SlaBanner({ onOpen }: { onOpen: () => void }) {
+  const a = DOC.settings.assign
+  const late = LEADS.filter(
+    (l) => l.rep === 'Unassigned' && l.created >= a.since && Date.now() - new Date(l.created).getTime() > a.slaMins * 60e3,
+  ).length
+  if (!late) return null
+  return (
+    <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-[14px] border border-[#F3D3CD] bg-[#FDE8E6] px-[18px] py-3 text-sm text-[#9A2A1C]">
+      <span>
+        <strong>{late} {late === 1 ? 'lead has' : 'leads have'}</strong> waited over {a.slaMins} minutes with nobody assigned.
+      </span>
+      <button type="button" onClick={onOpen} className="min-h-9 cursor-pointer rounded-lg border-0 bg-[#9A2A1C] px-3 text-[13px] font-semibold text-white">
+        Assign now
+      </button>
+    </div>
+  )
+}

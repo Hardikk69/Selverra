@@ -9,8 +9,10 @@ import {
   IconSearch,
   SourceLogo,
 } from '../components/icons'
+import { AssignDialog, moveLead, StageDialog } from '../components/CrmDialogs'
 import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
 import { AiBadge, Avatar, Card, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
+import { can, DOC, samePerson, useCrm } from '../data/db'
 import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
 import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, leadValues, matchesFilters, type LeadFilters } from '../data/store'
 import {
@@ -37,9 +39,6 @@ const searchHit = (l: Lead, needle: string) =>
   l.phone.toLowerCase().includes(needle) ||
   l.source.toLowerCase().includes(needle)
 
-/** A lead with the stage changes made in the CRM applied. */
-const withMoves = (moved: Record<string, Stage>) => (l: Lead) => (moved[l.id] ? { ...l, stage: moved[l.id] } : l)
-
 /** useState kept in sessionStorage, so filters survive opening a lead, switching views and reloading the tab. */
 function useKept<T extends object>(key: string, init: T) {
   const [v, setV] = useState<T>(() => {
@@ -65,7 +64,8 @@ export function presetLeadFilters(f: Partial<Filters>) {
   sessionStorage.setItem('leads.search', JSON.stringify({ q: '' }))
 }
 
-function useFilters(moved: Record<string, Stage> = {}) {
+function useFilters() {
+  const v = useCrm()
   // Bumped after an import or add, since LEADS changes outside React.
   const [rev, refresh] = useReducer((n: number) => n + 1, 0)
   const [f, setF] = useKept<Filters>('filters', EMPTY)
@@ -77,15 +77,15 @@ function useFilters(moved: Record<string, Stage> = {}) {
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
-    return LEADS.map(withMoves(moved)).filter((l) => searchHit(l, needle) && matchesFilters(l, f))
-  }, [f, q, moved, rev, scored])
+    return LEADS.filter((l) => searchHit(l, needle) && matchesFilters(l, f))
+  }, [f, q, v, rev, scored])
 
   const dirty = q !== '' || (Object.keys(f) as (keyof Filters)[]).some((k) => f[k] !== EMPTY[k])
   const reset = () => {
     setF(EMPTY)
     setQ('')
   }
-  return { f, set, rows, q, setQ, dirty, reset, refresh }
+  return { f, set, rows, q, setQ, dirty, reset, refresh, v }
 }
 
 type Bar = ReturnType<typeof useFilters>
@@ -135,7 +135,7 @@ function FilterBar({ bar }: { bar: Bar }) {
  * Import, Export and Add lead, shown beside the view switch in both views.
  * exportLeads opens the export dialog for any set of leads ("Export these" uses it too).
  */
-function useLeadIO(go: (r: Route) => void, bar: Bar, moved: Record<string, Stage>) {
+function useLeadIO(go: (r: Route) => void, bar: Bar) {
   const [open, setOpen] = useState<'import' | 'add' | { leads: Lead[]; what: string; init: Filters } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const close = () => setOpen(null)
@@ -149,7 +149,7 @@ function useLeadIO(go: (r: Route) => void, bar: Bar, moved: Record<string, Stage
   // The header Export starts from every lead (narrowed by the search box) with the page's filters preset, to change in the dialog.
   const exportFiltered = () => {
     const needle = bar.q.trim().toLowerCase()
-    const pool = LEADS.map(withMoves(moved)).filter((l) => searchHit(l, needle))
+    const pool = LEADS.filter((l) => searchHit(l, needle))
     exportLeads(pool, needle ? `the ${pool.length} leads matching “${bar.q.trim()}”` : 'all leads', bar.f)
   }
   const btn =
@@ -157,26 +157,28 @@ function useLeadIO(go: (r: Route) => void, bar: Bar, moved: Record<string, Stage
 
   const actions = (
     <>
-      <button type="button" className={btn} onClick={() => setOpen('import')}>
-        <IconImport />
-        Import
-      </button>
-      <button
-        type="button"
-        className={btn}
-        onClick={exportFiltered}
-      >
-        <IconExport />
-        Export
-      </button>
-      <button
-        type="button"
-        onClick={() => setOpen('add')}
-        className="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[10px] border-0 bg-rail px-4 text-sm font-semibold text-white"
-      >
-        <IconPlus />
-        Add lead
-      </button>
+      {can('leads.import') ? (
+        <button type="button" className={btn} onClick={() => setOpen('import')}>
+          <IconImport />
+          Import
+        </button>
+      ) : null}
+      {can('leads.export') ? (
+        <button type="button" className={btn} onClick={exportFiltered}>
+          <IconExport />
+          Export
+        </button>
+      ) : null}
+      {can('leads.add') ? (
+        <button
+          type="button"
+          onClick={() => setOpen('add')}
+          className="flex min-h-11 cursor-pointer items-center gap-1.5 rounded-[10px] border-0 bg-rail px-4 text-sm font-semibold text-white"
+        >
+          <IconPlus />
+          Add lead
+        </button>
+      ) : null}
     </>
   )
 
@@ -194,12 +196,12 @@ function useLeadIO(go: (r: Route) => void, bar: Bar, moved: Record<string, Stage
         />
       ) : null}
       {open && typeof open === 'object' ? (
-        <ExportDialog leads={open.leads} what={open.what} init={open.init} moved={moved} onClose={close} onDone={done} />
+        <ExportDialog leads={open.leads} what={open.what} init={open.init} onClose={close} onDone={done} />
       ) : null}
       {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
     </>
   )
-  return { actions, dialogs, exportLeads }
+  return { actions, dialogs, exportLeads, setToast }
 }
 
 function ViewSwitch({ view, go }: { view: 'list' | 'kanban'; go: (r: Route) => void }) {
@@ -237,6 +239,8 @@ const KANBAN_BATCH = 25
 
 type LeadRowProps = {
   l: Lead
+  /** CRM version: leads change in place, so this re-renders the row. */
+  v: number
   score?: (typeof SCORES)[string]
   checked: boolean
   onToggle: (id: string) => void
@@ -275,6 +279,7 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
           ) : null}
           <span className="text-xs text-ink-mute">{l.phone}</span>
           <AiBadge s={score} />
+          <RepeatBadge l={l} />
         </div>
       </td>
       <td className="px-3 py-3">
@@ -334,6 +339,21 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
   )
 })
 
+/** Same phone or email as another lead: "Bought before" when one of them bought. */
+export function RepeatBadge({ l }: { l: Lead }) {
+  const others = samePerson(l)
+  if (!others.length) return null
+  const bought = others.some((o) => DOC.leads[o.id]?.purchase)
+  return (
+    <span
+      title={`Also: ${others.map((o) => `${o.name} (${o.source}, ${o.received})`).join('; ')}`}
+      className={`w-fit rounded-full px-2 py-0.5 text-[11px] font-semibold ${bought ? 'bg-[#DCFCE7] text-[#166534]' : 'bg-chip text-ink-soft'}`}
+    >
+      {bought ? 'Bought before' : `Repeat · ${others.length + 1} enquiries`}
+    </span>
+  )
+}
+
 const KanbanCard = memo(function KanbanCard({
   k,
   score,
@@ -341,6 +361,7 @@ const KanbanCard = memo(function KanbanCard({
   onDragEnd,
 }: {
   k: Lead
+  v: number
   score?: (typeof SCORES)[string]
   onOpen: (id: string) => void
   onDragEnd: () => void
@@ -388,16 +409,11 @@ const KanbanCard = memo(function KanbanCard({
   )
 })
 
-export function LeadsList({
-  go,
-  moved,
-}: {
-  go: (r: Route) => void
-  moved: Record<string, Stage>
-}) {
-  const bar = useFilters(moved)
+export function LeadsList({ go }: { go: (r: Route) => void }) {
+  const bar = useFilters()
   const { rows } = bar
-  const io = useLeadIO(go, bar, moved)
+  const io = useLeadIO(go, bar)
+  const [bulk, setBulk] = useState<'assign' | 'stage' | null>(null)
   const checking = scoreBusy()
   const [picked, setPicked] = useState<Record<string, true>>({})
   const [page, setPage] = useState(1)
@@ -457,21 +473,29 @@ export function LeadsList({
           {checking ? ' · AI is checking new leads…' : ''}
         </p>
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            disabled={pickedHere.length === 0}
-            className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Assign selected to…
-          </button>
-          <button
-            type="button"
-            disabled={pickedHere.length === 0}
-            className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            Change stage…
-          </button>
-          <button
+          {can('leads.assign') ? (
+            <button
+              type="button"
+              onClick={() => setBulk('assign')}
+              className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft"
+            >
+              Assign & distribute
+            </button>
+          ) : null}
+          {bulk ? (() => {
+            const sel = rows.filter((l) => picked[l.id])
+            const done = (msg: string) => {
+              setBulk(null)
+              setPicked({})
+              io.setToast(msg)
+            }
+            return bulk === 'assign' ? (
+              <AssignDialog leads={sel} onClose={() => setBulk(null)} onDone={done} />
+            ) : (
+              <StageDialog leads={sel} onClose={() => setBulk(null)} onDone={done} />
+            )
+          })() : null}
+          {can('leads.export') ? <button
             type="button"
             disabled={rows.length === 0}
             onClick={() =>
@@ -482,7 +506,7 @@ export function LeadsList({
             className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft disabled:cursor-not-allowed disabled:opacity-50"
           >
             {pickedHere.length ? `Export ${pickedHere.length} selected` : `Export these ${rows.length}`}
-          </button>
+          </button> : null}
         </div>
       </div>
 
@@ -516,6 +540,7 @@ export function LeadsList({
                 <LeadRow
                   key={l.id}
                   l={l}
+                  v={bar.v}
                   score={SCORES[l.id]}
                   checked={!!picked[l.id]}
                   onToggle={toggle}
@@ -565,25 +590,42 @@ export function LeadsList({
           </div>
         ) : null}
       </Card>
+
+      {/* Floating bulk bar: fixed at the bottom so ticking leads never shifts the table. */}
+      {pickedHere.length && (can('leads.assign') || can('leads.stage')) ? (
+        <div role="region" aria-label="Bulk actions" className="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-rail px-4 py-2.5 text-white shadow-2xl">
+          <span className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold">
+            <span className="flex size-6 items-center justify-center rounded-full bg-white text-xs font-bold text-ink">{pickedHere.length}</span>
+            selected
+          </span>
+          {can('leads.assign') ? (
+            <button type="button" onClick={() => setBulk('assign')} className="min-h-9 cursor-pointer rounded-lg border border-white/25 bg-white/10 px-3 text-[13px] font-semibold text-white hover:bg-white/20">
+              Assign to…
+            </button>
+          ) : null}
+          {can('leads.stage') ? (
+            <button type="button" onClick={() => setBulk('stage')} className="min-h-9 cursor-pointer rounded-lg border border-white/25 bg-white/10 px-3 text-[13px] font-semibold text-white hover:bg-white/20">
+              Change stage…
+            </button>
+          ) : null}
+          <button type="button" onClick={() => setPicked({})} className="min-h-9 cursor-pointer rounded-lg border-0 bg-transparent px-2.5 text-xs text-white/70 hover:text-white">
+            Clear selection
+          </button>
+        </div>
+      ) : null}
     </>
   )
 }
 
-export function LeadsKanban({
-  go,
-  moved,
-  setMoved,
-}: {
-  go: (r: Route) => void
-  moved: Record<string, Stage>
-  setMoved: (f: (p: Record<string, Stage>) => Record<string, Stage>) => void
-}) {
+export function LeadsKanban({ go }: { go: (r: Route) => void }) {
   const [over, setOver] = useState<Stage | null>(null)
   const [limits, setLimits] = useState<Record<string, number>>({})
+  // A move that needs a detail first (purchase, visit time, follow-up date).
+  const [asking, setAsking] = useState<{ l: Lead; to: Stage } | null>(null)
   useScores()
-  const bar = useFilters(moved)
+  const bar = useFilters()
   const { rows } = bar
-  const io = useLeadIO(go, bar, moved)
+  const io = useLeadIO(go, bar)
 
   const byStage = useMemo(() => {
     const map = Object.fromEntries(STAGES.map((s) => [s, [] as Lead[]])) as Record<Stage, Lead[]>
@@ -604,7 +646,11 @@ export function LeadsKanban({
     e.preventDefault()
     const id = e.dataTransfer.getData('text/plain')
     setOver(null)
-    if (id) setMoved((p) => ({ ...p, [id]: stage }))
+    const l = LEADS.find((x) => x.id === id)
+    if (!l) return
+    const r = moveLead(l, stage)
+    if (r === 'detail') setAsking({ l, to: stage })
+    else if (r) io.setToast(r)
   }
 
   return (
@@ -616,12 +662,23 @@ export function LeadsKanban({
         <ViewSwitch view="kanban" go={go} />
         {io.actions}
         {io.dialogs}
+        {asking ? (
+          <StageDialog
+            leads={[asking.l]}
+            to={asking.to}
+            onClose={() => setAsking(null)}
+            onDone={(msg) => {
+              setAsking(null)
+              io.setToast(msg)
+            }}
+          />
+        ) : null}
       </PageHead>
 
       <FilterBar bar={bar} />
 
       <div className="overflow-x-auto pb-2">
-        <div className="flex min-w-max items-start gap-3">
+        <div className="flex min-w-max items-stretch gap-3">
           {STAGES.map((stage) => {
             const cards = byStage[stage]
             const limit = limits[stage] ?? KANBAN_BATCH
@@ -640,7 +697,7 @@ export function LeadsKanban({
                   if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null)
                 }}
                 onDrop={drop(stage)}
-                className={`box-border flex w-[264px] shrink-0 flex-col gap-2.5 rounded-[14px] bg-well p-3 ${
+                className={`box-border flex min-h-[60vh] w-[264px] shrink-0 flex-col gap-2.5 rounded-[14px] bg-well p-3 ${
                   over === stage ? 'outline-2 outline-dashed outline-rail' : ''
                 }`}
               >
@@ -660,6 +717,7 @@ export function LeadsKanban({
                   <KanbanCard
                     key={k.id}
                     k={k}
+                    v={bar.v}
                     score={SCORES[k.id]}
                     onOpen={openLead}
                     onDragEnd={clearOver}

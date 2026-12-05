@@ -1,11 +1,12 @@
 import { useState } from 'react'
+import { SlaBanner } from '../components/CrmDialogs'
 import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat } from '../components/ui'
 import type { Period } from '../components/ui'
 import { CAMPAIGNS, LEADS, PERIOD_LABEL, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
 import { SOURCES, type Role } from '../data/types'
-import { barWidth } from '../lib/format'
+import { barWidth, inr } from '../lib/format'
 
 export default function Dashboard({
   role,
@@ -27,6 +28,13 @@ export default function Dashboard({
   const visits = inP.filter((l) => l.stage === 'Visit scheduled').length
   const running = CAMPAIGNS.filter((c) => c.status === 'Active')
   const leadCampaigns = running.filter((c) => c.leads !== null).length
+  // Money view, owner only. Campaign figures come from Meta for the whole synced range, not the period chips.
+  const spend = CAMPAIGNS.reduce((a, c) => a + c.spend, 0)
+  const metaLeads = CAMPAIGNS.reduce((a, c) => a + (c.leads ?? 0), 0)
+  const won = LEADS.filter((l) => l.stage === 'Purchased').length
+  const byCost = CAMPAIGNS.filter((c) => c.leads)
+    .map((c) => ({ ...c, cpl: c.spend / c.leads! }))
+    .sort((a, b) => a.cpl - b.cpl)
 
   const link = (r: Route, text: string) => (
     <a
@@ -47,6 +55,7 @@ export default function Dashboard({
         <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
+      <SlaBanner onOpen={() => go('leads')} />
 
       <section
         aria-label="Needs attention"
@@ -68,6 +77,12 @@ export default function Dashboard({
         aria-label="Key numbers"
         className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(220px,1fr))]"
       >
+        <Stat
+          label="Ad spend"
+          value={inr(spend)}
+          note={metaLeads ? `${inr(spend / metaLeads)} per lead · ${won} purchased` : `${won} purchased`}
+          noteTone="soft"
+        />
         <Stat
           label="Campaigns running"
           value={running.length}
@@ -135,6 +150,20 @@ export default function Dashboard({
               <span className="text-[#3F3A36]">{name}</span>
               <Bar width={barWidth(counts[i], max)} />
               <span className="text-right font-semibold">{counts[i]}</span>
+            </div>
+          ))}
+        </Card>
+
+        <Card className="flex flex-col gap-3">
+          <CardHead title="Cost per lead by campaign" aside={link('campaigns', 'All campaigns →')} />
+          {byCost.length === 0 ? (
+            <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">No campaign has brought leads yet.</p>
+          ) : null}
+          {byCost.slice(0, 6).map((c) => (
+            <div key={c.id} className="flex items-center gap-3 border-t border-line-soft py-2.5 text-[13px]">
+              <span className="min-w-0 flex-1 truncate font-semibold" title={c.name}>{c.name}</span>
+              <span className="text-ink-mute">{c.leads} leads · {inr(c.spend)}</span>
+              <span className="w-20 text-right font-semibold">{inr(c.cpl)}</span>
             </div>
           ))}
         </Card>

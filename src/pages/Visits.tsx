@@ -1,0 +1,232 @@
+// The showroom queue: today's booked visits to confirm and check in, walk-ins, and the week ahead.
+// What happens after a visit (no-show, left without buying) makes its follow-up call by itself.
+import { useState, type FormEvent } from 'react'
+import { StageDialog } from '../components/CrmDialogs'
+import type { Route } from '../components/Shell'
+import { Card, CardHead, PageHead, Pill, Toast } from '../components/ui'
+import { SESSION } from '../data/auth'
+import { DOC, save, useCrm } from '../data/db'
+import { LEADS, MEMBERS, OPEN_LEAD, SALESPEOPLE, dayIso, leadBase } from '../data/store'
+import { COLLECTIONS, type Lead } from '../data/types'
+
+const BTN = 'min-h-8 cursor-pointer whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink disabled:opacity-50'
+const INPUT = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
+const LABEL = 'flex flex-col gap-1 text-xs font-medium text-ink-mute'
+
+const timeOf = (visitAt: string) =>
+  new Date(visitAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
+
+export default function Visits({ go }: { go: (r: Route) => void }) {
+  useCrm()
+  const [toast, setToast] = useState<string | null>(null)
+  const [buying, setBuying] = useState<Lead | null>(null)
+  const staff = [...new Set([...SALESPEOPLE, ...MEMBERS.filter((m) => m.active).map((m) => m.name), SESSION.user!.name])]
+  const [consultant, setConsultant] = useState<Record<string, string>>({})
+  const today = dayIso()
+  const week = dayIso(7)
+
+  const byId = new Map(LEADS.map((l) => [l.id, l]))
+  const booked = Object.entries(DOC.leads)
+    .filter(([id, e]) => e.visitAt && byId.has(id))
+    .map(([id, e]) => ({ l: byId.get(id)!, e, at: e.visitAt! }))
+    .sort((a, b) => a.at.localeCompare(b.at))
+  const todays = booked.filter((v) => v.at.startsWith(today))
+  const upcoming = booked.filter((v) => v.at.slice(0, 10) > today && v.at.slice(0, 10) <= week)
+  const waiting = todays.filter((v) => !v.e.visit?.arrived && !v.e.visit?.noShow)
+  const inStore = todays.filter((v) => v.e.visit?.arrived)
+
+  const act = (l: Lead, state: 'confirmed' | 'arrived' | 'no-show' | 'left', ok: string) => {
+    const err = save([{ t: 'visit', id: l.id, name: l.name, state, consultant: state === 'arrived' ? consultant[l.id] || l.rep : undefined }])
+    setToast(err ?? ok)
+  }
+  const open = (l: Lead) => {
+    OPEN_LEAD.id = l.id
+    go('lead')
+  }
+
+  // Walk-in: a new lead that is already in the store.
+  const [w, setW] = useState({ name: '', phone: '', collection: '—', consultant: SESSION.user!.name })
+  const walkIn = (ev: FormEvent) => {
+    ev.preventDefault()
+    if (!w.name.trim()) return
+    const lead: Lead = {
+      ...leadBase(new Date().toISOString()),
+      id: `walkin-${Date.now().toString(36)}`,
+      name: w.name.trim(),
+      metaName: '',
+      phone: w.phone.trim() || 'No phone',
+      email: '',
+      source: 'Walk-in & phone',
+      campaign: 'No campaign',
+      adset: '—',
+      collection: w.collection,
+      rep: w.consultant,
+      answers: [],
+      thread: [],
+    }
+    const err = save([
+      { t: 'add', lead },
+      { t: 'visit', id: lead.id, name: lead.name, state: 'arrived', consultant: w.consultant },
+    ])
+    if (err) return setToast(err)
+    setW({ ...w, name: '', phone: '', collection: '—' })
+    setToast(`${lead.name} checked in with ${w.consultant}.`)
+  }
+
+  const row = (v: (typeof booked)[number], showDay = false) => {
+    const s = v.e.visit ?? {}
+    return (
+      <li key={v.l.id} className="flex flex-wrap items-center gap-3 border-t border-line-soft py-3 first:border-0">
+        <span className="w-[86px] shrink-0 text-[13px] font-semibold tabular-nums text-ink">
+          {showDay ? new Date(v.at).toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric' }) + ' · ' : ''}
+          {timeOf(v.at)}
+        </span>
+        <span className="flex min-w-[180px] flex-1 flex-col gap-0.5">
+          <a href="#/lead" onClick={(ev) => (ev.preventDefault(), open(v.l))} className="text-sm font-semibold text-ink no-underline">
+            {v.l.name}
+          </a>
+          <span className="text-xs text-ink-mute">
+            {v.l.collection} · {v.l.rep} · {v.l.phone}
+          </span>
+        </span>
+        {s.arrived ? (
+          <Pill tone="bg-[#DCF5E3] text-good">In store{s.consultant ? ` · ${s.consultant}` : ''}</Pill>
+        ) : s.noShow ? (
+          <Pill tone="bg-[#FDE8E6] text-[#9A2A1C]">No-show</Pill>
+        ) : s.confirmed ? (
+          <Pill tone="bg-[#E6F3FA] text-[#0B5A80]">Confirmed</Pill>
+        ) : (
+          <Pill tone="bg-[#FEF3C7] text-[#7A4A06]">Not confirmed</Pill>
+        )}
+        <span className="flex flex-wrap items-center gap-1.5">
+          {!s.arrived && !s.noShow && !s.confirmed ? (
+            <button type="button" className={BTN} onClick={() => act(v.l, 'confirmed', `${v.l.name} confirmed.`)}>
+              Confirmed
+            </button>
+          ) : null}
+          {!showDay && !s.arrived ? (
+            <>
+              <select
+                aria-label={`Consultant for ${v.l.name}`}
+                value={consultant[v.l.id] ?? v.l.rep}
+                onChange={(ev) => setConsultant({ ...consultant, [v.l.id]: ev.target.value })}
+                className="min-h-8 rounded-lg border border-line bg-surface px-2 text-[12px]"
+              >
+                {[...new Set([v.l.rep, ...staff])].filter((x) => x !== 'Unassigned').map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+              <button type="button" className={BTN} onClick={() => act(v.l, 'arrived', `${v.l.name} checked in.`)}>
+                Check in
+              </button>
+              {!s.noShow ? (
+                <button type="button" className={BTN} onClick={() => act(v.l, 'no-show', `Marked no-show. A rebooking call is set for tomorrow.`)}>
+                  No-show
+                </button>
+              ) : null}
+            </>
+          ) : null}
+          {s.arrived && !v.e.purchase && !s.outcome ? (
+            <>
+              <button type="button" className={BTN} onClick={() => setBuying(v.l)}>
+                Bought
+              </button>
+              <button type="button" className={BTN} onClick={() => act(v.l, 'left', 'Noted. A follow-up call is set for tomorrow.')}>
+                Left without buying
+              </button>
+            </>
+          ) : null}
+          {v.e.purchase ? <Pill tone="bg-[#DCF5E3] text-good">Bought ₹{v.e.purchase.amount.toLocaleString('en-IN')}</Pill> : null}
+          {s.outcome && !v.e.purchase ? <span className="text-xs text-ink-mute">{s.outcome}</span> : null}
+        </span>
+      </li>
+    )
+  }
+
+  return (
+    <>
+      <PageHead title="Store visits" sub="Confirm today's visits, check people in as they arrive, and record how each visit went" />
+
+      <section className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(160px,1fr))]">
+        {(
+          [
+            ['Booked today', todays.length],
+            ['Confirmed', todays.filter((v) => v.e.visit?.confirmed || v.e.visit?.arrived).length],
+            ['In store / came', inStore.length],
+            ['No-shows', todays.filter((v) => v.e.visit?.noShow).length],
+            ['Bought today', inStore.filter((v) => v.e.purchase).length],
+          ] as [string, number][]
+        ).map(([k, n]) => (
+          <Card key={k} className="flex flex-col gap-1">
+            <span className="text-xs text-ink-mute">{k}</span>
+            <span className="text-2xl font-bold">{n}</span>
+          </Card>
+        ))}
+      </section>
+
+      <section className="grid items-start gap-4 lg:[grid-template-columns:minmax(0,1.8fr)_minmax(280px,1fr)]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <Card className="flex flex-col">
+            <CardHead title="Today" aside={`${waiting.length} still to come`} />
+            {todays.length ? <ul className="m-0 list-none p-0">{todays.map((v) => row(v))}</ul> : <p className="m-0 text-[13px] text-ink-mute">No visits booked for today.</p>}
+          </Card>
+          <Card className="flex flex-col">
+            <CardHead title="Next 7 days" aside={`${upcoming.length} booked`} />
+            {upcoming.length ? (
+              <ul className="m-0 list-none p-0">{upcoming.map((v) => row(v, true))}</ul>
+            ) : (
+              <p className="m-0 text-[13px] text-ink-mute">Nothing booked yet. Book a visit from a lead, or log a call as “Visit booked”.</p>
+            )}
+          </Card>
+        </div>
+
+        <Card className="flex flex-col gap-3">
+          <CardHead title="Walk-in" />
+          <form onSubmit={walkIn} className="flex flex-col gap-3">
+            <label className={LABEL}>
+              Name
+              <input className={INPUT} required value={w.name} onChange={(e) => setW({ ...w, name: e.target.value })} />
+            </label>
+            <label className={LABEL}>
+              Phone
+              <input className={INPUT} type="tel" value={w.phone} onChange={(e) => setW({ ...w, phone: e.target.value })} />
+            </label>
+            <label className={LABEL}>
+              Looking at
+              <select className={INPUT} value={w.collection} onChange={(e) => setW({ ...w, collection: e.target.value })}>
+                {['—', ...COLLECTIONS].map((c) => (
+                  <option key={c}>{c}</option>
+                ))}
+              </select>
+            </label>
+            <label className={LABEL}>
+              Consultant
+              <select className={INPUT} value={w.consultant} onChange={(e) => setW({ ...w, consultant: e.target.value })}>
+                {staff.map((x) => (
+                  <option key={x}>{x}</option>
+                ))}
+              </select>
+            </label>
+            <button type="submit" className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-sm font-semibold text-white">
+              Check in walk-in
+            </button>
+            <p className="m-0 text-xs text-ink-mute">Adds them as a lead, already in the store, so the visit and any sale count.</p>
+          </form>
+        </Card>
+      </section>
+
+      {buying ? (
+        <StageDialog
+          leads={[buying]}
+          to="Purchased"
+          onClose={() => setBuying(null)}
+          onDone={(msg) => {
+            setBuying(null)
+            setToast(msg)
+          }}
+        />
+      ) : null}
+      {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
+    </>
+  )
+}

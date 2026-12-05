@@ -1,6 +1,6 @@
 // The app's data. src/data/meta.ts fills the Meta parts (leads, campaigns, ad sets,
-// sync status) before the app renders. Tasks, visits, team and people have no
-// source yet: they stay empty until the CRM has a backend.
+// sync status) before the app renders; data/db.ts lays the CRM doc (stages, owners,
+// tasks, visits, purchases) over them.
 import type { Score } from '../../server/score'
 import type { AdSet, Campaign, Lead, Stage, Task } from './types'
 
@@ -21,18 +21,15 @@ export const TASKS: Task[] = []
 export const SCORES: Record<string, Score> = {}
 
 /** Today's store visits. */
-export const VISITS: { time: string; name: string; collection: string; rep: string; confirmed: boolean }[] = []
-
-/** Per-salesperson figures behind the manager dashboard's team table. */
-export const TEAM: {
+export const VISITS: {
+  id: string
+  time: string
+  name: string
+  collection: string
   rep: string
-  leads: number
-  replyMins: number
-  visits: number
-  target: number
-  won: number
-  value: number
-  late: number
+  confirmed: boolean
+  arrived: boolean
+  noShow: boolean
 }[] = []
 
 export const TEAMS: { name: string; manager: string; members: string[]; collections: string[] }[] = []
@@ -106,52 +103,20 @@ export function leadBase(createdTime: string) {
   }
 }
 
-/**
- * Leads added by hand or imported. Kept in this browser's localStorage and put back after
- * every Meta sync. ponytail: one browser only; move to the CRM database once there is one.
- */
-const KEPT = 'crm.addedLeads'
-const kept = (): Lead[] => {
-  try {
-    return JSON.parse(localStorage.getItem(KEPT) ?? '[]')
-  } catch {
-    return []
-  }
-}
-
-/** Put the kept leads back into LEADS, with their "received" and date bucket worked out for today. */
-export function restoreAddedLeads() {
-  const ids = new Set(LEADS.map((l) => l.id))
-  const back = kept()
-    .filter((l) => !ids.has(l.id))
-    .map((l) => ({ ...l, received: leadBase(l.created).received, when: leadBase(l.created).when }))
-  LEADS.push(...back)
-  LEADS.sort((a, b) => b.created.localeCompare(a.created))
-}
-
-/** Add or update leads made in the CRM, and keep them. */
-export function saveAddedLeads(leads: Lead[]) {
-  const mine = new Map(kept().map((l) => [l.id, l]))
-  for (const l of leads) {
-    mine.set(l.id, l)
-    const i = LEADS.findIndex((x) => x.id === l.id)
-    if (i >= 0) LEADS[i] = l
-    else LEADS.unshift(l)
-  }
-  localStorage.setItem(KEPT, JSON.stringify([...mine.values()]))
-}
+// Leads added by hand and tasks are saved through the CRM doc (data/db.ts).
+export { saveAddedLeads, saveTasks } from './db'
 
 /** Last 10 digits, so +91 98250 12345 and 9825012345 count as the same phone. */
 export const phoneKey = (p: string) => p.replace(/\D/g, '').slice(-10)
 
-/** The columns of an export, and one lead as a row. moved = stage changes made in the CRM. */
+/** The columns of an export, and one lead as a row. */
 export const EXPORT_COLUMNS = [
   'Name', 'Meta name', 'Phone', 'Email', 'Source', 'Campaign', 'Ad set', 'Collection',
   'Stage', 'Status', 'Salesperson', 'Received', 'Next step', 'Form answers', 'Messages', 'AI genuineness',
 ]
-export const leadRow = (l: Lead, moved: Record<string, Stage> = {}) => [
+export const leadRow = (l: Lead) => [
   l.name, l.metaName, l.phone === 'No phone' ? '' : l.phone, l.email, l.source, l.campaign,
-  l.adset === '—' ? '' : l.adset, l.collection === '—' ? '' : l.collection, moved[l.id] ?? l.stage,
+  l.adset === '—' ? '' : l.adset, l.collection === '—' ? '' : l.collection, l.stage,
   l.status, l.rep, new Date(l.created).toLocaleString('en-IN'), l.next,
   l.answers.map(([q, a]) => `${q}: ${a}`).join('\n'),
   l.thread.map((m) => `${m.me ? 'You' : l.name}: ${m.text}`).join('\n'),
@@ -234,28 +199,4 @@ export function taskWhen(date: string, at: string): Pick<Task, 'due' | 'time'> {
   if (date === today) return { due: 'today', time: at }
   const d = new Date(date + 'T00:00')
   return { due: 'upcoming', time: `${d.toLocaleDateString('en-IN', { weekday: 'short' })} ${d.getDate()} · ${at}` }
-}
-
-/**
- * Tasks made in the CRM, kept in this browser's localStorage. Buckets are worked out again on
- * every load, so yesterday's "today" task shows as overdue.
- * ponytail: one browser only; move to the CRM database once there is one.
- */
-const TASK_KEY = 'crm.tasks'
-function loadTasks(): Task[] {
-  try {
-    const saved: Task[] = JSON.parse(localStorage.getItem(TASK_KEY) ?? '[]')
-    return saved.map((t) => (t.date && t.at ? { ...t, ...taskWhen(t.date, t.at) } : t))
-  } catch {
-    return []
-  }
-}
-
-// Here, not at TASKS above: loadTasks needs TASK_KEY and dayIso, which are defined just above.
-TASKS.push(...loadTasks())
-
-/** Replace the task list and keep it. */
-export function saveTasks(next: Task[]) {
-  TASKS.splice(0, TASKS.length, ...next)
-  localStorage.setItem(TASK_KEY, JSON.stringify(next))
 }

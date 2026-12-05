@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+import { Fragment, type ReactNode } from 'react'
+import { BarChart3, Gem, History, Repeat, Store, Users } from 'lucide-react'
+import { canAs } from '../data/db'
 import { LEADS, TASKS } from '../data/store'
 import { logout, roleName, SESSION } from '../data/auth'
 import type { Role } from '../data/types'
@@ -30,12 +32,18 @@ export type Route =
   | 'leads'
   | 'kanban'
   | 'lead'
+  | 'catalogue'
+  | 'reengage'
+  | 'activity'
   | 'campaigns'
   | 'campaign'
   | 'tasks'
   | 'calendar'
   | 'sync'
   | 'settings'
+  | 'teams'
+  | 'visits'
+  | 'reports'
 
 type NavItem = {
   route: Route
@@ -44,6 +52,8 @@ type NavItem = {
   badge?: { text: string; tone: 'blush' | 'alert' }
   /** Routes that should also light this item up. */
   also?: Route[]
+  /** Sidebar heading this item sits under; a heading shows where the section changes. */
+  section?: string
 }
 
 const SCOPE: Record<Role, string> = {
@@ -56,7 +66,23 @@ const SCOPE: Record<Role, string> = {
 const badge = (n: number, label: string, tone: 'blush' | 'alert') =>
   n > 0 ? { text: `${n} ${label}`, tone } : undefined
 
+// The access section each screen belongs to (Settings → Teams & access, '<section>.open').
+const SECTION: Partial<Record<Route, string>> = {
+  leads: 'leads', kanban: 'leads', lead: 'leads', calendar: 'calendar', campaigns: 'campaigns', campaign: 'campaigns',
+  tasks: 'tasks', sync: 'sync', settings: 'settings',
+}
+/** May this role open the screen? Re-engagement, activity and reports are for owners and managers. */
+export const routeOpen = (role: Role, r: Route) =>
+  role === 'owner' ||
+  (!(role === 'sales' && (r === 'reengage' || r === 'activity' || r === 'reports' || r === 'teams')) && (!SECTION[r] || canAs(role, `${SECTION[r]}.open`) === true))
+
 function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
+  const { main, foot } = allNav(role)
+  const open = (i: NavItem) => routeOpen(role, i.route)
+  return { main: main.filter(open), foot: foot.filter(open) }
+}
+
+function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
   const fresh = badge(LEADS.filter((l) => l.stage === 'New lead').length, 'new', 'blush')
   if (role === 'sales') {
     return {
@@ -68,16 +94,20 @@ function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
           icon: <IconLeads />,
           badge: fresh,
           also: ['kanban', 'lead'],
+          section: 'Sales',
         },
-        { route: 'calendar', label: 'My calendar', icon: <IconCalendar /> },
         {
           route: 'tasks',
           label: 'My tasks',
           icon: <IconTasks />,
           badge: badge(TASKS.filter((t) => t.due === 'today' && !t.done).length, 'left', 'blush'),
+          section: 'Sales',
         },
+        { route: 'calendar', label: 'My calendar', icon: <IconCalendar />, section: 'Sales' },
+        { route: 'visits', label: 'Store visits', icon: <Store size={18} />, section: 'Showroom' },
+        { route: 'catalogue', label: 'Catalogue', icon: <Gem size={18} />, section: 'Showroom' },
       ],
-      foot: [],
+      foot: [{ route: 'settings', label: 'Settings', icon: <IconSettings /> }],
     }
   }
   const main: NavItem[] = [
@@ -88,23 +118,28 @@ function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
       icon: <IconLeads />,
       badge: fresh,
       also: ['kanban', 'lead'],
+      section: 'Sales',
     },
-    { route: 'calendar', label: 'Calendar', icon: <IconCalendar /> },
-    { route: 'campaigns', label: 'Campaigns', icon: <IconCampaigns />, also: ['campaign'] },
     {
       route: 'tasks',
       label: 'Tasks',
       icon: <IconTasks />,
       badge: badge(TASKS.filter((t) => t.due === 'overdue').length, 'late', 'alert'),
+      section: 'Sales',
     },
+    { route: 'calendar', label: 'Calendar', icon: <IconCalendar />, section: 'Sales' },
+    { route: 'visits', label: 'Store visits', icon: <Store size={18} />, section: 'Showroom' },
+    { route: 'catalogue', label: 'Catalogue', icon: <Gem size={18} />, section: 'Showroom' },
+    { route: 'campaigns', label: 'Campaigns', icon: <IconCampaigns />, also: ['campaign'], section: 'Marketing' },
+    { route: 'reengage', label: 'Re-engagement', icon: <Repeat size={18} />, section: 'Marketing' },
+    { route: 'reports', label: 'Reports', icon: <BarChart3 size={18} />, section: 'Insights' },
+    { route: 'activity', label: 'Activity log', icon: <History size={18} />, section: 'Insights' },
+    { route: 'teams', label: 'Teams', icon: <Users size={18} />, section: 'Team' },
   ]
-  const foot: NavItem[] =
-    role === 'owner'
-      ? [
-          { route: 'sync', label: 'Sync Data', icon: <IconSync /> },
-          { route: 'settings', label: 'Settings', icon: <IconSettings /> },
-        ]
-      : [{ route: 'settings', label: 'Settings', icon: <IconSettings /> }]
+  const foot: NavItem[] = [
+    { route: 'sync', label: 'Sync Data', icon: <IconSync /> },
+    { route: 'settings', label: 'Settings', icon: <IconSettings /> },
+  ]
   return { main, foot }
 }
 
@@ -174,8 +209,13 @@ export function Shell({
           </div>
         </div>
 
-        {main.map((i) => (
-          <NavLink key={i.route} item={i} current={route} go={go} />
+        {main.map((i, n) => (
+          <Fragment key={i.route}>
+            {i.section && i.section !== main[n - 1]?.section ? (
+              <span className="px-2.5 pt-4 pb-1 text-[10px] font-semibold tracking-[0.14em] text-rail-mute uppercase">{i.section}</span>
+            ) : null}
+            <NavLink item={i} current={route} go={go} />
+          </Fragment>
         ))}
 
         {foot.length ? (
@@ -193,17 +233,19 @@ export function Shell({
           <span className="text-xs text-rail-mute">
             {previewing ? `${roleName(me.role)} · previewing as ${roleName(role)}` : `${roleName(me.role)} · ${SCOPE[role]}`}
           </span>
-          <button
-            type="button"
-            onClick={() => logout()}
-            className="mt-1.5 min-h-8 w-fit cursor-pointer rounded-md border border-white/15 bg-transparent px-2.5 text-xs font-semibold text-rail-text hover:bg-white/5"
-          >
-            Sign out
-          </button>
         </div>
       </nav>
 
       <main className="box-border flex min-w-0 flex-1 flex-col gap-5 p-5">
+        <div className="-mb-2 flex justify-end">
+          <button
+            type="button"
+            onClick={() => logout()}
+            className="min-h-9 shrink-0 cursor-pointer rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink hover:bg-ground"
+          >
+            Sign out
+          </button>
+        </div>
         {children}
       </main>
     </div>

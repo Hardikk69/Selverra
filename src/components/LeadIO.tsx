@@ -14,7 +14,7 @@ import {
   saveAddedLeads,
   type LeadFilters,
 } from '../data/store'
-import { COLLECTIONS, SOURCES, STAGES, type Lead, type Stage } from '../data/types'
+import { COLLECTIONS, SOURCES, STAGES, type Lead } from '../data/types'
 import { download, readSheet, type Rows } from '../lib/sheet'
 import { AI_LABELS } from '../data/score'
 import { MultiSelect, Select } from './ui'
@@ -61,7 +61,6 @@ const uniq = (xs: string[]) => [...new Set(xs)].filter((x) => x && x !== '—').
 export function ExportDialog({
   leads,
   init,
-  moved,
   what,
   onClose,
   onDone,
@@ -70,7 +69,6 @@ export function ExportDialog({
   leads: Lead[]
   /** The filters to start with, e.g. the ones set on the Leads page. */
   init: LeadFilters
-  moved: Record<string, Stage>
   /** What the leads are, e.g. "all leads" or "the 4 leads you selected". */
   what: string
   onClose: () => void
@@ -86,7 +84,7 @@ export function ExportDialog({
   const opts = (xs: string[], keep: string) => ['All', ...uniq(xs.includes(keep) || keep === 'All' ? xs : [...xs, keep])]
 
   const save = () => {
-    download([EXPORT_COLUMNS, ...picked.map((l) => leadRow(l, moved))], `leads-${new Date().toISOString().slice(0, 10)}`, format)
+    download([EXPORT_COLUMNS, ...picked.map((l) => leadRow(l))], `leads-${new Date().toISOString().slice(0, 10)}`, format)
     onDone(`Downloaded ${picked.length} leads as ${format === 'csv' ? 'CSV' : 'Excel'}.`)
   }
   const day = (k: 'from' | 'to', label: string) => (
@@ -370,7 +368,7 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-4">
         <p className="m-0 max-w-[380px] text-xs text-ink-mute">
-          {file && !named ? 'Match a column to Full name or Phone to import.' : 'Imported leads are saved in this browser until the CRM has a shared database.'}
+          {file && !named ? 'Match a column to Full name or Phone to import.' : 'Imported leads are saved for the whole team.'}
         </p>
         <button type="button" disabled={!file || !named} onClick={run} className={`${PRIMARY} ml-auto`}>
           Import {file ? `${body.length} ` : ''}leads
@@ -483,7 +481,7 @@ export function AddLeadDialog({ onClose, onAdded }: { onClose: () => void; onAdd
         </section>
 
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-4">
-          <p className="m-0 max-w-[300px] text-xs text-ink-mute">Saved in this browser until the CRM has a shared database.</p>
+          <p className="m-0 max-w-[300px] text-xs text-ink-mute">Saved for the whole team.</p>
           <span className="ml-auto flex gap-2.5">
             <button type="button" className={SECONDARY} onClick={onClose}>
               Cancel

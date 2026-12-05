@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { Route } from '../components/Shell'
 import { IconBack } from '../components/icons'
-import { Card, Pill, StatusPill } from '../components/ui'
+import { Card, Pill, Segmented, StatusPill } from '../components/ui'
+import { SCORES, useScores } from '../data/score'
 import { AD_FORMAT_COLOR, AD_SETS, CAMPAIGNS, LEADS, OPEN_CAMPAIGN } from '../data/store'
 import { inr, num, pct } from '../lib/format'
 import { presetLeadFilters } from './Leads'
@@ -10,11 +11,26 @@ import { presetLeadFilters } from './Leads'
 const per = (spend: number, n: number | null) => (n ? inr(spend / n) : '—')
 
 export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
+  useScores()
   const c = CAMPAIGNS.find((x) => x.id === OPEN_CAMPAIGN.id) ?? CAMPAIGNS[0]
   const sets = AD_SETS.filter((s) => s.campaignId === c?.id)
+  const [view, setView] = useState<'sets' | 'gallery'>('sets')
   const [open, setOpen] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(sets.map((s, i) => [s.id, i < 2])),
   )
+  const creativeCards = useMemo(() => {
+    if (!c) return []
+    return sets.flatMap((s) => {
+      const setLeads = LEADS.filter((l) => l.campaign === c.name && l.adset === s.name)
+      const scored = setLeads.filter((l) => SCORES[l.id])
+      const genuinePct = scored.length
+        ? Math.round((scored.filter((l) => SCORES[l.id]?.label === 'Genuine').length / scored.length) * 100)
+        : null
+      const visits = setLeads.filter((l) => l.stage === 'Visit scheduled').length
+      const won = setLeads.filter((l) => l.stage === 'Purchased').length
+      return s.ads.map((a) => ({ ad: a, setName: s.name, genuinePct, visits, won }))
+    })
+  }, [c, sets])
   if (!c) return <p className="m-0 text-sm text-ink-soft">No campaigns in this ad account.</p>
 
   const KPIS = [
@@ -88,14 +104,78 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
         ) : null}
       </Card>
 
-      <div className="flex items-center justify-between gap-3">
-        <h2 className="m-0 text-lg font-semibold">Ad sets and ads</h2>
-        <span className="text-[13px] text-ink-mute">
-          {sets.length} ad sets · {ads.filter((a) => a.status === 'Active').length} of {ads.length} ads running
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="m-0 text-lg font-semibold">Ad sets and ads</h2>
+          <span className="text-[13px] text-ink-mute">
+            {sets.length} ad sets · {ads.filter((a) => a.status === 'Active').length} of {ads.length} ads running
+          </span>
+        </div>
+        <Segmented
+          label="Campaign view"
+          value={view}
+          onChange={setView}
+          options={[
+            { id: 'sets', label: 'Ad sets' },
+            { id: 'gallery', label: 'Creative ROI gallery' },
+          ]}
+        />
       </div>
 
-      {sets.map((s) => {
+      {view === 'gallery' ? (
+        <div className="grid gap-4 [grid-template-columns:repeat(auto-fill,minmax(280px,1fr))]">
+          {creativeCards.map(({ ad: a, setName, genuinePct, visits, won }, i) => (
+            <Card key={`${setName}-${a.name}-${i}`} className="flex flex-col gap-3">
+              <div
+                className="flex h-28 flex-col justify-between rounded-xl p-3 text-white"
+                style={{ background: AD_FORMAT_COLOR[a.format] }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="rounded bg-black/25 px-2 py-0.5 text-[11px] font-bold">{a.format}</span>
+                  <StatusPill active={a.status === 'Active'} />
+                </div>
+                <span className="line-clamp-2 text-xs font-medium opacity-95">
+                  {a.headline || a.name}
+                </span>
+              </div>
+              <div className="flex flex-col gap-0.5">
+                <span className="text-sm font-semibold text-ink">{a.name}</span>
+                <span className="text-xs text-ink-mute">
+                  {setName} · CTA: {a.cta}
+                </span>
+              </div>
+              <dl className="m-0 grid grid-cols-3 gap-2 border-t border-line-soft pt-2.5 text-xs">
+                <div>
+                  <dt className="text-ink-mute">Spend</dt>
+                  <dd className="m-0 font-semibold">{inr(a.spend)}</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-mute">Leads</dt>
+                  <dd className="m-0 font-semibold text-plum">{num(a.leads)}</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-mute">Cost/lead</dt>
+                  <dd className="m-0 font-semibold">{per(a.spend, a.leads)}</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-mute">Genuine %</dt>
+                  <dd className="m-0 font-semibold text-good">{genuinePct === null ? '—' : `${genuinePct}%`}</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-mute">Visits</dt>
+                  <dd className="m-0 font-semibold">{visits}</dd>
+                </div>
+                <div>
+                  <dt className="text-ink-mute">Purchased</dt>
+                  <dd className="m-0 font-semibold text-good">{won}</dd>
+                </div>
+              </dl>
+            </Card>
+          ))}
+        </div>
+      ) : null}
+
+      {view === 'sets' ? sets.map((s) => {
         const isOpen = !!open[s.id]
         const metrics = [
           ['Spend', inr(s.spend)],
@@ -194,7 +274,7 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
             ) : null}
           </section>
         )
-      })}
+      }) : null}
     </>
   )
 }

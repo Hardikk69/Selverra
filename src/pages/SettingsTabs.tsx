@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { Avatar, Card, Pill, Toast } from '../components/ui'
-import { LEADS, SALESPEOPLE, SYNC, TEAMS } from '../data/store'
+import { DOC, save as saveDoc, useCrm } from '../data/db'
+import { LEADS, SALESPEOPLE, SYNC, TEAMS, dayIso } from '../data/store'
 import { COLLECTIONS, STAGES, avatar, STAGE_COLOR, type Stage } from '../data/types'
 
 const SELECT =
@@ -11,10 +12,17 @@ const BTN_LIGHT =
 const ICON_BTN =
   'flex h-8 w-8 items-center justify-center rounded-lg border border-line bg-surface text-[13px] text-ink-soft disabled:opacity-30'
 
-/** Dark save strip. Click shows "Saving…", then "Saved ✓" and a toast with `done`. */
-export function SaveBar({ text, label, done }: { text: string; label: string; done: string }) {
+/** Dark save strip. With onSave the change is saved for real; it returns an error or null. */
+export function SaveBar({ text, label, done, onSave }: { text: string; label: string; done: string; onSave?: () => string | null }) {
   const [state, setState] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [err, setErr] = useState('')
   const save = () => {
+    if (onSave) {
+      const e = onSave()
+      setErr(e ?? '')
+      if (!e) setState('saved')
+      return
+    }
     setState('saving')
     // ponytail: fake delay, swap for the real API call when there is a backend
     window.setTimeout(() => {
@@ -36,6 +44,7 @@ export function SaveBar({ text, label, done }: { text: string; label: string; do
         </button>
       </div>
       {state === 'saved' ? <Toast text={done} onDismiss={() => setState('idle')} /> : null}
+      {err ? <Toast text={err} onDismiss={() => setErr('')} /> : null}
     </>
   )
 }
@@ -182,24 +191,39 @@ export function PipelineStages() {
 /* ------------------------------------------------------------------ */
 
 const METHODS = [
-  { id: 'team', label: 'By collection, then take turns', hint: 'Lead goes to the team that owns its collection. Inside the team, salespeople take turns.' },
-  { id: 'turns', label: 'Take turns across everyone', hint: 'Ignore collections. Every active salesperson gets the next lead in order.' },
+  { id: 'turns', label: 'Take turns across everyone', hint: 'Every active salesperson gets the next lead in order, up to their daily limit. Starts with the next lead that arrives.' },
   { id: 'manual', label: 'Manager assigns by hand', hint: 'New leads wait as Unassigned until a manager picks someone.' },
 ] as const
 type Method = (typeof METHODS)[number]['id']
 
-const SALES = SALESPEOPLE
 const teamOf = (rep: string) => TEAMS.find((t) => t.members.includes(rep))?.name ?? '—'
+const CAPS: [number, string][] = [[5, '5'], [10, '10'], [15, '15'], [20, '20'], [30, '30'], [0, 'No limit']]
+const MINUTES: [number, string][] = [[30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [0, 'Never']]
+const ALERT: [number, string][] = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]
 
 export function LeadAssignment() {
-  const [method, setMethod] = useState<Method>('team')
-  const [pool, setPool] = useState(() =>
-    SALES.map((rep) => ({ rep, on: true, cap: '15', today: LEADS.filter((l) => l.rep === rep && l.when === 'today').length })),
-  )
-  const [reassignAfter, setReassignAfter] = useState('1 hour')
-  const [offHours, setOffHours] = useState('Hold until 10:00 AM')
-  const [walkIns, setWalkIns] = useState(true)
+  useCrm()
+  const a = DOC.settings.assign
+  const [method, setMethod] = useState<Method>(a.method)
+  const [pool, setPool] = useState(() => SALESPEOPLE.map((rep) => ({ rep, on: a.pool[rep]?.on ?? true, cap: a.pool[rep]?.cap ?? 0 })))
+  const [reassignMins, setReassignMins] = useState(a.reassignMins)
+  const [offHours, setOffHours] = useState(a.offHours)
+  const [slaMins, setSlaMins] = useState(a.slaMins)
   const waiting = LEADS.filter((l) => l.rep === 'Unassigned').length
+  const today = dayIso()
+  const gotToday = (rep: string) =>
+    Object.values(DOC.leads).filter((e) => e.rep === rep && e.assignedAt && new Date(e.assignedAt).toLocaleDateString('en-CA') === today).length
+  const onSave = () =>
+    saveDoc([{ t: 'settings', patch: { assign: { ...a, method, reassignMins, offHours, slaMins, pool: Object.fromEntries(pool.map((p) => [p.rep, { on: p.on, cap: p.cap }])) } } }])
+  const pick = (opts: [number, string][], v: number, set: (n: number) => void, label: string) => (
+    <select aria-label={label} value={v} onChange={(e) => set(Number(e.target.value))} className={`${SELECT} w-[172px]`}>
+      {opts.map(([n, t]) => (
+        <option key={n} value={n}>
+          {t}
+        </option>
+      ))}
+    </select>
+  )
 
   return (
     <div className="flex flex-col gap-4">
@@ -207,7 +231,7 @@ export function LeadAssignment() {
         <div className="px-5 py-4">
           <h2 className="m-0 text-base font-semibold">How new leads are shared</h2>
           <p className="mt-0.5 mb-0 text-[13px] text-ink-mute">
-            Applies to every lead that arrives from Meta, the website or an import. {waiting} leads are waiting as Unassigned right now.
+            Applies to every lead that arrives from Meta. {waiting} leads are waiting as Unassigned right now.
           </p>
         </div>
         {METHODS.map((m) => (
@@ -226,11 +250,9 @@ export function LeadAssignment() {
           <div className="px-5 py-4">
             <h2 className="m-0 text-base font-semibold">Who gets leads</h2>
             <p className="mt-0.5 mb-0 text-[13px] text-ink-mute">
-              Switch someone off for leave or training. When everyone hits their daily limit, extra leads go to the team manager.
+              Switch someone off for leave or training. When everyone hits their daily limit, new leads wait as Unassigned and the manager is alerted.
             </p>
-            {pool.length === 0 ? (
-              <p className="mt-2 mb-0 text-[13px] text-ink-mute">No salespeople yet. Add them under People.</p>
-            ) : null}
+            {pool.length === 0 ? <p className="mt-2 mb-0 text-[13px] text-ink-mute">No salespeople yet. Add them under People.</p> : null}
           </div>
           <div className="overflow-x-auto">
             <table className="w-full min-w-[620px] border-collapse text-[13px]">
@@ -263,11 +285,15 @@ export function LeadAssignment() {
                         </label>
                       </td>
                       <td className="px-3 py-2.5">
-                        <select aria-label={`${p.rep} daily limit`} value={p.cap} disabled={!p.on} onChange={(e) => upd({ cap: e.target.value })} className={`${SELECT} w-[120px] disabled:opacity-50`}>
-                          {['5', '10', '15', '20', '30', 'No limit'].map((o) => <option key={o}>{o}</option>)}
+                        <select aria-label={`${p.rep} daily limit`} value={p.cap} disabled={!p.on} onChange={(e) => upd({ cap: Number(e.target.value) })} className={`${SELECT} w-[120px] disabled:opacity-50`}>
+                          {CAPS.map(([n, t]) => (
+                            <option key={n} value={n}>
+                              {t}
+                            </option>
+                          ))}
                         </select>
                       </td>
-                      <td className="px-5 py-2.5 text-right font-semibold tabular-nums">{p.today}</td>
+                      <td className="px-5 py-2.5 text-right font-semibold tabular-nums">{gotToday(p.rep)}</td>
                     </tr>
                   )
                 })}
@@ -281,22 +307,30 @@ export function LeadAssignment() {
         <div className="px-5 py-4">
           <h2 className="m-0 text-base font-semibold">Rules</h2>
         </div>
-        <Row label="Reassign if nobody replies" hint="Lead moves to the next person and the manager is told">
-          <select aria-label="Reassign after" value={reassignAfter} onChange={(e) => setReassignAfter(e.target.value)} className={`${SELECT} w-[172px]`}>
-            {['30 minutes', '1 hour', '2 hours', '4 hours', 'Never'].map((o) => <option key={o}>{o}</option>)}
-          </select>
-        </Row>
-        <Row label="Leads that arrive after store hours" hint="Store hours are 10:00 AM to 8:00 PM">
-          <select aria-label="After hours" value={offHours} onChange={(e) => setOffHours(e.target.value)} className={`${SELECT} w-[172px]`}>
-            {['Hold until 10:00 AM', 'Assign right away'].map((o) => <option key={o}>{o}</option>)}
-          </select>
-        </Row>
-        <Row label="Walk-ins stay with whoever added them" hint="Leads added by hand skip the turn order">
-          <input type="checkbox" aria-label="Walk-ins stay with whoever added them" checked={walkIns} onChange={(e) => setWalkIns(e.target.checked)} className="h-[18px] w-[18px] accent-[var(--color-plum,#7A1F3D)]" />
+        {method !== 'manual' ? (
+          <>
+            <Row label="Reassign if nobody replies" hint="Not called or messaged in this time: the lead moves to the next person">
+              {pick(MINUTES, reassignMins, setReassignMins, 'Reassign after')}
+            </Row>
+            <Row label="Leads that arrive after store hours" hint="Store hours are 10:00 AM to 8:00 PM">
+              <select aria-label="After hours" value={offHours} onChange={(e) => setOffHours(e.target.value as typeof offHours)} className={`${SELECT} w-[172px]`}>
+                <option value="hold">Hold until 10:00 AM</option>
+                <option value="now">Assign right away</option>
+              </select>
+            </Row>
+          </>
+        ) : null}
+        <Row label="Alert when a lead is unassigned for" hint="The manager gets an urgent task, and the dashboard shows a warning">
+          {pick(ALERT, slaMins, setSlaMins, 'Unassigned alert after')}
         </Row>
       </Card>
 
-      <SaveBar text="New rules apply to the next lead that arrives. Leads already assigned stay where they are." label="Save assignment" done="Assignment rules saved. They apply from the next new lead." />
+      <SaveBar
+        text="New rules apply to the next lead that arrives. Leads already assigned stay where they are."
+        label="Save assignment"
+        done="Assignment rules saved. They apply from the next new lead."
+        onSave={onSave}
+      />
     </div>
   )
 }
@@ -444,7 +478,7 @@ const CONNECTIONS: Conn[] = [
   {
     id: 'sheet',
     name: 'Google Sheet backup',
-    what: 'Every lead and every change is copied to a Google Sheet, including deleted leads.',
+    what: 'Leads, purchases, tasks, visits and campaign numbers copied to a Google Sheet. Set up in Sync Data.',
     status: 'Not connected',
     details: [],
   },
@@ -459,9 +493,16 @@ const CONNECTIONS: Conn[] = [
 
 export function Connections({ onOpenSync }: { onOpenSync: () => void }) {
   const [freq, setFreq] = useState('Every hour')
+  useCrm()
+  const sheet = DOC.settings.sheet
+  const conns = CONNECTIONS.map((c): Conn =>
+    c.id === 'sheet' && sheet.url
+      ? { ...c, status: 'Connected', details: [['Last backup', sheet.last ? new Date(sheet.last).toLocaleString('en-IN') : 'Never'], ['Automatic', sheet.auto ? 'Every hour' : 'Off']] }
+      : c,
+  )
   return (
     <div className="flex flex-col gap-4">
-      {CONNECTIONS.map((c) => (
+      {conns.map((c) => (
         <Card key={c.id} className="p-0">
           <div className="flex flex-wrap items-start justify-between gap-4 px-5 py-4">
             <div className="min-w-0 max-w-[560px]">
@@ -473,10 +514,10 @@ export function Connections({ onOpenSync }: { onOpenSync: () => void }) {
             </div>
             <div className="flex flex-wrap gap-2">
               {c.status === 'Not connected' ? (
-                <button type="button" className={BTN_DARK}>Connect</button>
+                <button type="button" onClick={c.id === 'sheet' ? onOpenSync : undefined} className={BTN_DARK}>Connect</button>
               ) : (
                 <>
-                  {c.id === 'meta' ? <button type="button" onClick={onOpenSync} className={BTN_LIGHT}>Open Sync Data</button> : null}
+                  {c.id === 'meta' || c.id === 'sheet' ? <button type="button" onClick={onOpenSync} className={BTN_LIGHT}>Open Sync Data</button> : null}
                   <button type="button" className={BTN_LIGHT}>Reconnect</button>
                   <button type="button" className="min-h-10 rounded-[10px] px-3 text-[13px] font-medium text-bad">Disconnect</button>
                 </>

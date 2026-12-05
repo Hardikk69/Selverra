@@ -1,11 +1,12 @@
 import { useState } from 'react'
+import { SlaBanner } from '../components/CrmDialogs'
 import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat } from '../components/ui'
 import type { Period } from '../components/ui'
-import { LEADS, OPEN_LEAD, PERIOD_LABEL, TASKS, TEAM, VISITS, inPeriod } from '../data/store'
+import { LEADS, OPEN_LEAD, PERIOD_LABEL, SALESPEOPLE, TASKS, VISITS, inPeriod } from '../data/store'
 import { avatar, type Role } from '../data/types'
-import { barWidth, inr } from '../lib/format'
+import { barWidth, pct } from '../lib/format'
 
 export default function ManagerDashboard({
   role,
@@ -17,17 +18,28 @@ export default function ManagerDashboard({
   go: (r: Route) => void
 }) {
   const [period, setPeriod] = useState<Period>('all')
-  const team = TEAM
-  const totalLeads = LEADS.filter((l) => inPeriod(l, period)).length
+  const inP = LEADS.filter((l) => inPeriod(l, period))
+  // One row per active salesperson, worked out from their leads and tasks.
+  const team = SALESPEOPLE.map((rep) => {
+    const mine = inP.filter((l) => l.rep === rep)
+    return {
+      rep,
+      leads: mine.length,
+      fresh: mine.filter((l) => l.stage === 'New lead').length,
+      visits: mine.filter((l) => l.stage === 'Visit scheduled').length,
+      won: mine.filter((l) => l.stage === 'Purchased').length,
+      late: TASKS.filter((t) => t.rep === rep && t.due === 'overdue' && !t.done).length,
+    }
+  })
+  const totalLeads = inP.length
   const totalVisits = team.reduce((a, t) => a + t.visits, 0)
   const totalWon = team.reduce((a, t) => a + t.won, 0)
-  const totalValue = team.reduce((a, t) => a + t.value, 0)
   const totalLate = team.reduce((a, t) => a + t.late, 0)
   const maxLeads = Math.max(...team.map((t) => t.leads)) || 1
 
   const unassigned = LEADS.filter((l) => l.rep === 'Unassigned')
-  const overdue = TASKS.filter((t) => t.due === 'overdue')
-  const slowest = [...team].sort((a, b) => b.replyMins - a.replyMins)[0]
+  const overdue = TASKS.filter((t) => t.due === 'overdue' && !t.done)
+  const behind = [...team].sort((a, b) => b.fresh - a.fresh)[0]
 
   return (
     <>
@@ -35,6 +47,7 @@ export default function ManagerDashboard({
         <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
+      <SlaBanner onOpen={() => go('leads')} />
 
       <section
         aria-label="Needs your decision"
@@ -47,9 +60,9 @@ export default function ManagerDashboard({
         <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
           {totalLate} follow-ups overdue across the team
         </a>
-        {slowest ? (
-          <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
-            {slowest.rep} is {slowest.replyMins} min on first reply — slowest
+        {behind?.fresh ? (
+          <a href="#/leads" onClick={(e) => { e.preventDefault(); go('leads') }} className="text-[#5C1610]">
+            {behind.rep} has {behind.fresh} leads not contacted — most on the team
           </a>
         ) : null}
       </section>
@@ -59,35 +72,28 @@ export default function ManagerDashboard({
         className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]"
       >
         <Stat label={`Leads ${PERIOD_LABEL[period]}`} value={totalLeads} note={`across ${team.length} salespeople`} />
-        <Stat
-          label="Visits scheduled"
-          value={totalVisits}
-          note={`of ${team.reduce((a, t) => a + t.target, 0)} target`}
-          noteTone="soft"
-        />
-        <Stat label="Purchased" value={totalWon} note={inr(totalValue) + ' sales value'} noteTone="good" />
+        <Stat label="Visits scheduled" value={totalVisits} note={`${pct(totalVisits, totalLeads)} of leads`} noteTone="soft" />
+        <Stat label="Purchased" value={totalWon} note={`${pct(totalWon, totalLeads)} of leads`} noteTone="good" />
         <Stat label="Overdue follow-ups" value={totalLate} note="across the team" noteTone="bad" />
       </section>
 
       <Card className="flex flex-col gap-0">
         <CardHead title="How each salesperson is doing" aside={PERIOD_LABEL[period]} />
         <div className="-mx-5 mt-2 overflow-x-auto">
-          <table className="w-full min-w-[840px] border-collapse text-[13px]">
+          <table className="w-full min-w-[720px] border-collapse text-[13px]">
             <thead>
               <tr className="bg-[#FAF8F7] text-left text-ink-mute">
                 <th scope="col" className="px-5 py-2.5 font-medium">Salesperson</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Leads</th>
-                <th scope="col" className="px-3 py-2.5 font-medium">First reply</th>
+                <th scope="col" className="px-3 py-2.5 font-medium">Not contacted</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Visits</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Purchased</th>
-                <th scope="col" className="px-3 py-2.5 text-right font-medium">Sales value</th>
                 <th scope="col" className="px-5 py-2.5 text-right font-medium">Overdue</th>
               </tr>
             </thead>
             <tbody>
               {team.map((t) => {
                 const [initials, bg] = avatar(t.rep)
-                const slow = t.replyMins > 20
                 return (
                   <tr key={t.rep} className="border-t border-line-soft">
                     <td className="px-5 py-3">
@@ -104,14 +110,9 @@ export default function ManagerDashboard({
                         </span>
                       </span>
                     </td>
-                    <td className={`px-3 py-3 font-semibold ${slow ? 'text-bad' : 'text-good'}`}>
-                      {t.replyMins} min
-                    </td>
-                    <td className="px-3 py-3">
-                      {t.visits} <span className="text-ink-mute">of {t.target}</span>
-                    </td>
-                    <td className="px-3 py-3 font-semibold">{t.won}</td>
-                    <td className="px-3 py-3 text-right font-semibold text-good">{inr(t.value)}</td>
+                    <td className={`px-3 py-3 font-semibold ${t.fresh ? 'text-bad' : 'text-good'}`}>{t.fresh}</td>
+                    <td className="px-3 py-3">{t.visits}</td>
+                    <td className="px-3 py-3 font-semibold text-good">{t.won}</td>
                     <td className="px-5 py-3 text-right">
                       {t.late ? (
                         <Pill tone="bg-[#FDE8E6] text-[#9A2A1C]">{t.late} late</Pill>

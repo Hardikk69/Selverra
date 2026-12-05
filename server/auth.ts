@@ -87,7 +87,7 @@ const ownerUser = (env: AuthEnv): PublicUser => ({
 
 // ponytail: every account in one KV key, read-modify-write. Fine for a team of tens edited by one owner;
 // move to D1 if several people edit accounts at once.
-const loadAccounts = async (s: Store): Promise<Account[]> => (await s.get('users', 'json')) ?? []
+export const loadAccounts = async (s: Store): Promise<Account[]> => (await s.get('users', 'json')) ?? []
 const saveAccounts = (s: Store, a: Account[]) => s.put('users', JSON.stringify(a))
 
 const cookieOf = (req: Request) =>

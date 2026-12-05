@@ -1,12 +1,11 @@
 import { useState } from 'react'
-import { Avatar, Card, PageHead, Segmented } from '../components/ui'
+import { Card, PageHead, Segmented } from '../components/ui'
 import type { Route } from '../components/Shell'
-import { MEMBERS } from '../data/store'
-import { avatar } from '../data/types'
-import People from './People'
+import { getTeams, useCrmStore } from '../data/crm'
+import { DEFAULT_ACCESS, DOC, save } from '../data/db'
 import { Collections, Connections, LeadAssignment, PipelineStages, SaveBar } from './SettingsTabs'
 
-type Tab = 'teams' | 'people' | 'stages' | 'assignment' | 'collections' | 'connections'
+type Tab = 'access' | 'stages' | 'assignment' | 'collections' | 'connections'
 
 /** One switchable action inside a page section. */
 type Action = { id: string; label: string; hint: string; on: boolean }
@@ -97,13 +96,27 @@ const DEFAULT_SECTIONS: Section[] = [
 ]
 
 
-/** Team cards on the left of the Teams & access tab. */
-const TEAM_GROUPS = [
-  { id: 'owners', name: 'Owners', blurb: 'Full access to everything', people: MEMBERS.filter((m) => m.role === 'Owner').map((m) => m.name) },
-  { id: 'managers', name: 'Managers', blurb: 'Run the sales team, assign leads and tasks', people: MEMBERS.filter((m) => m.role === 'Manager').map((m) => m.name) },
-  { id: 'sales', name: 'Sales team', blurb: 'Work their own leads, calls and visits', people: MEMBERS.filter((m) => m.role === 'Salesperson').map((m) => m.name) },
-  { id: 'agency', name: 'Marketing agency', blurb: 'Sees campaign results only, no customer data', people: [] as string[] },
-]
+/** The saved access for a team, shown as section cards. Keys are 'section.open', 'section.scope', 'section.action'. */
+function sectionsFor(group: string, baseRole: 'owner' | 'manager' | 'sales' = 'sales'): Section[] {
+  const a = { ...DEFAULT_ACCESS[group], ...DEFAULT_ACCESS[baseRole === 'manager' ? 'managers' : baseRole], ...DOC.settings.access[group] }
+  const get = (k: string, fallback: boolean | string) => (group === 'owners' || baseRole === 'owner' ? (k.endsWith('.scope') ? 'Everyone' : true) : a[k] ?? fallback)
+  return DEFAULT_SECTIONS.map((s) => ({
+    ...s,
+    open: !!get(`${s.id}.open`, s.open),
+    scope: s.scope && { ...s.scope, value: String(get(`${s.id}.scope`, s.scope.value)) },
+    actions: s.actions.map((x) => ({ ...x, on: !!get(`${s.id}.${x.id}`, x.on) })),
+  }))
+}
+
+function accessOf(sections: Section[]) {
+  const a: Record<string, boolean | string> = {}
+  for (const s of sections) {
+    a[`${s.id}.open`] = s.open
+    if (s.scope) a[`${s.id}.scope`] = s.scope.value
+    for (const x of s.actions) a[`${s.id}.${x.id}`] = x.on
+  }
+  return a
+}
 
 function Check({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
   return (
@@ -200,12 +213,12 @@ function SectionCard({
 }
 
 export default function Settings({ go }: { go: (r: Route) => void }) {
-  const [tab, setTab] = useState<Tab>('teams')
-  const [group, setGroup] = useState(TEAM_GROUPS[2].id)
-  const [sections, setSections] = useState(DEFAULT_SECTIONS)
-  const [reportsTo, setReportsTo] = useState('Managers')
-  const [addRole, setAddRole] = useState('Owner')
-  const active = TEAM_GROUPS.find((g) => g.id === group) ?? TEAM_GROUPS[0]
+  useCrmStore()
+  const teams = getTeams()
+  const [tab, setTab] = useState<Tab>('access')
+  const [group, setGroup] = useState(() => teams[2]?.id ?? teams[0]?.id ?? 'sales')
+  const active = teams.find((g) => g.id === group) ?? teams[0]
+  const [sections, setSections] = useState(() => sectionsFor(active.id, active.baseRole))
 
   return (
     <>
@@ -219,8 +232,7 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
         value={tab}
         onChange={setTab}
         options={[
-          { id: 'teams', label: 'Teams & access' },
-          { id: 'people', label: 'People' },
+          { id: 'access', label: 'Access & permissions' },
           { id: 'stages', label: 'Pipeline stages' },
           { id: 'assignment', label: 'Lead assignment' },
           { id: 'collections', label: 'Collections' },
@@ -228,17 +240,17 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
         ]}
       />
 
-      {tab === 'teams' ? (
+      {tab === 'access' ? (
         <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)] lg:items-start">
           <div className="flex flex-col gap-2.5">
-            {TEAM_GROUPS.map((g) => {
-              const on = g.id === group
+            {teams.map((g) => {
+              const on = g.id === active.id
               return (
                 <button
                   key={g.id}
                   type="button"
-                  onClick={() => setGroup(g.id)}
-                  className={`rounded-xl border px-4 py-3 text-left transition ${
+                  onClick={() => (setGroup(g.id), setSections(sectionsFor(g.id, g.baseRole)))}
+                  className={`cursor-pointer rounded-xl border px-4 py-3 text-left transition ${
                     on
                       ? 'border-[var(--color-plum,#7A1F3D)] bg-surface shadow-sm'
                       : 'border-line bg-surface hover:border-[#DCD5D1]'
@@ -247,7 +259,7 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
                   <div className="flex items-start justify-between gap-2">
                     <span className="text-[14px] font-semibold">{g.name}</span>
                     <span className="shrink-0 text-xs text-ink-mute">
-                      {g.people.length} {g.people.length === 1 ? 'person' : 'people'}
+                      {g.members.length} {g.members.length === 1 ? 'person' : 'people'}
                     </span>
                   </div>
                   <span className="mt-0.5 block text-xs text-ink-mute">{g.blurb}</span>
@@ -256,78 +268,34 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
             })}
             <button
               type="button"
-              className="rounded-xl border border-dashed border-line px-4 py-3 text-[13px] text-ink-mute hover:border-[#DCD5D1]"
+              onClick={() => go('teams')}
+              className="cursor-pointer rounded-xl border border-dashed border-line px-4 py-3 text-[13px] font-medium text-plum hover:border-[#DCD5D1]"
             >
-              + Create a team
+              Manage teams &amp; roles →
             </button>
           </div>
 
           <div className="flex min-w-0 flex-col gap-4">
-            <Card className="flex flex-col gap-4">
-              <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <h2 className="m-0 text-base font-semibold">{active.name}</h2>
-                  <p className="mt-0.5 mb-0 text-[13px] text-ink-mute">{active.blurb}</p>
-                </div>
-                <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
-                  Reports to
-                  <select
-                    value={reportsTo}
-                    onChange={(e) => setReportsTo(e.target.value)}
-                    className="min-h-10 w-[172px] rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
-                  >
-                    {['Owners', 'Managers', 'Nobody'].map((o) => (
-                      <option key={o}>{o}</option>
-                    ))}
-                  </select>
-                </label>
+            <Card className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="m-0 text-base font-semibold">{active.name} · Access settings</h2>
+                <p className="mt-0.5 mb-0 text-[13px] text-ink-mute">{active.blurb}</p>
               </div>
-
-              <div className="flex flex-wrap gap-2">
-                {active.people.map((p) => {
-                  const [initials, bg] = avatar(p)
-                  return (
-                    <span
-                      key={p}
-                      className="flex items-center gap-2 rounded-full border border-line bg-surface py-1 pl-1 pr-2 text-[13px]"
-                    >
-                      <Avatar initials={initials} bg={bg} />
-                      {p}
-                      <span className="ml-1 cursor-pointer text-ink-mute" aria-hidden>
-                        ×
-                      </span>
-                    </span>
-                  )
-                })}
-              </div>
-
-              <div className="flex flex-wrap items-end gap-3 border-t border-line-soft pt-4">
-                <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
-                  Add a person to {active.name}
-                  <select
-                    value={addRole}
-                    onChange={(e) => setAddRole(e.target.value)}
-                    className="min-h-10 w-[220px] rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
-                  >
-                    {MEMBERS.map((m) => (
-                      <option key={m.name}>{m.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <button
-                  type="button"
-                  className="min-h-10 rounded-[10px] bg-[#2B2724] px-4 text-[13px] font-medium text-white"
-                >
-                  Add to team
-                </button>
-                <p className="m-0 max-w-[280px] text-xs text-ink-mute">
-                  They get exactly this team's access below. One person needs an exception? Change it
-                  for them in People.
-                </p>
-              </div>
+              <button
+                type="button"
+                onClick={() => go('teams')}
+                className="min-h-9 cursor-pointer rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink-soft"
+              >
+                Edit members in Teams
+              </button>
             </Card>
 
-            {sections.map((s) => (
+            {active.id === 'owners' || active.baseRole === 'owner' ? (
+              <Card>
+                <p className="m-0 text-[13px] text-ink-mute">Owners always have full access to every page and every lead.</p>
+              </Card>
+            ) : null}
+            {active.id !== 'owners' && active.baseRole !== 'owner' && sections.map((s) => (
               <SectionCard
                 key={s.id}
                 section={s}
@@ -339,12 +307,15 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
               text={`Changes apply to everyone in ${active.name} right away after saving`}
               label="Save access"
               done={`Access saved for ${active.name}.`}
+              onSave={() =>
+                active.id === 'owners' || active.baseRole === 'owner'
+                  ? 'Owners always have full access.'
+                  : save([{ t: 'settings', patch: { access: { [active.id]: accessOf(sections) } } }])
+              }
             />
           </div>
         </div>
       ) : null}
-
-      {tab === 'people' ? <People /> : null}
 
       {tab === 'stages' ? <PipelineStages /> : null}
       {tab === 'assignment' ? <LeadAssignment /> : null}

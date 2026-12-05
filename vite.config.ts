@@ -3,8 +3,10 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { fetchMeta, keepLost, type MetaData as Pull } from './server/meta'
 import { checkNew, type Saved } from './server/score'
-import { handleAuth, sessionUser, type AuthEnv, type PublicUser } from './server/auth'
+import { runCopilot } from './server/copilot'
+import { handleAuth, loadAccounts, sessionUser, type AuthEnv, type PublicUser } from './server/auth'
 import { scopeMeta, scopeScores } from './server/scope'
+import { handleCrm, loadDoc, scopeCrm } from './server/crm'
 
 /** The signed-in user authApi put on the request before metaApi and scoreApi run. */
 const userOf = (req: unknown) => (req as { user: PublicUser }).user
@@ -60,9 +62,10 @@ export default defineConfig(async ({ mode }) => {
       )
     }
     const user = userOf(req)
-    if (last) return send(200, scopeMeta(last, user))
+    const scoped = async (d: Pull) => scopeCrm(scopeMeta(d, user), user, await loadDoc(authEnv.store))
+    if (last) return void scoped(last).then((d) => send(200, d))
     cache.data.then(
-      (data) => send(200, scopeMeta(data, user)),
+      (data) => scoped(data).then((d) => send(200, d)),
       (e) => send(502, { error: String(e?.message ?? e) }),
     )
   }
@@ -88,8 +91,9 @@ export default defineConfig(async ({ mode }) => {
     }
     const user = userOf(req)
     // Managers and salespeople get scores for their own campaigns' leads only.
-    const mine = () => (user.role === 'owner' ? scores : last ? scopeScores(scores, scopeMeta(last, user)) : {})
-    if (r.method !== 'POST') return send(200, mine())
+    const mine = async () =>
+      user.role === 'owner' ? scores : last ? scopeScores(scores, scopeCrm(scopeMeta(last, user), user, await loadDoc(authEnv.store))) : {}
+    if (r.method !== 'POST') return void mine().then((m) => send(200, m))
     let raw = ''
     r.on('data', (c) => void (raw += String(c)))
     r.on('end', () => void (queue = queue.then(async () => {
@@ -97,7 +101,7 @@ export default defineConfig(async ({ mode }) => {
       if (status === 200) {
         fs.mkdirSync('node_modules/.cache', { recursive: true })
         fs.writeFileSync(SCORES, JSON.stringify(scores))
-        ;(body as { scores: Saved }).scores = mine()
+        ;(body as { scores: Saved }).scores = await mine()
       }
       send(status, body)
     })))
@@ -163,14 +167,48 @@ export default defineConfig(async ({ mode }) => {
     )
   }
 
+  // /api/crm and /api/sheet: server/crm.ts, with the KV stand-in above and the last Meta pull.
+  const crmApi: Connect.NextHandleFunction = (req, res, next) => {
+    const r = req as { url?: string; method?: string; headers: Record<string, string | string[] | undefined>; on(e: string, f: (c?: unknown) => void): void }
+    if (r.url !== '/api/crm' && r.url !== '/api/sheet') return next()
+    let raw = ''
+    r.on('data', (c) => void (raw += String(c)))
+    r.on('end', async () => {
+      const body = r.method === 'GET' || r.method === 'HEAD' ? undefined : raw
+      const out = await handleCrm(new Request(`http://localhost${r.url}`, { method: r.method, body }), userOf(req), authEnv.store, async () => last, () => loadAccounts(authEnv.store))
+      res.statusCode = out?.status ?? 404
+      res.setHeader('Content-Type', 'application/json')
+      res.end(out ? await out.text() : '{"error":"Not found"}')
+    })
+  }
+
+  const copilotApi: Connect.NextHandleFunction = (req, res, next) => {
+    const r = req as { url?: string; method?: string; on(e: string, f: (c?: unknown) => void): void }
+    if (r.url !== '/api/copilot') return next()
+    if (r.method !== 'POST') {
+      res.statusCode = 405
+      res.end(JSON.stringify({ error: 'Method not allowed' }))
+      return
+    }
+    let raw = ''
+    r.on('data', (c) => void (raw += String(c)))
+    r.on('end', () => {
+      void runCopilot(raw, env.OPENAI_API_KEY, env.OPENAI_MODEL || 'gpt-5-mini').then(({ status, body }) => {
+        res.statusCode = status
+        res.setHeader('Content-Type', 'application/json')
+        res.end(JSON.stringify(body))
+      })
+    })
+  }
+
   return {
     plugins: [
       react(),
       tailwindcss(),
       {
         name: 'meta-api',
-        configureServer: (s: ViteDevServer) => void s.middlewares.use(authApi).use(metaApi).use(scoreApi),
-        configurePreviewServer: (s: PreviewServer) => void s.middlewares.use(authApi).use(metaApi).use(scoreApi),
+        configureServer: (s: ViteDevServer) => void s.middlewares.use(authApi).use(crmApi).use(metaApi).use(scoreApi).use(copilotApi),
+        configurePreviewServer: (s: PreviewServer) => void s.middlewares.use(authApi).use(crmApi).use(metaApi).use(scoreApi).use(copilotApi),
       },
     ],
   }

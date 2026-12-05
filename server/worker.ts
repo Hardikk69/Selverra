@@ -2,8 +2,10 @@
 // every other path is the built app in dist/ (see wrangler.jsonc). Secrets are Worker secrets, not .env.
 import { fetchMeta, keepLost, type MetaData } from './meta'
 import { checkNew, type Saved } from './score'
-import { handleAuth, sessionUser } from './auth'
+import { runCopilot } from './copilot'
+import { handleAuth, loadAccounts, sessionUser } from './auth'
 import { scopeMeta, scopeScores } from './scope'
+import { handleCrm, loadDoc, scopeCrm, tick } from './crm'
 
 // No @cloudflare/workers-types here: just the parts used.
 type KV = {
@@ -44,8 +46,12 @@ export default {
     // Lead data is for signed-in staff only.
     const user = pathname.startsWith('/api/') ? await sessionUser(req, auth) : null
     if (pathname.startsWith('/api/') && !user) return json(401, { error: 'Please sign in.' })
-    // Managers and salespeople get only their assigned campaigns' data (server/scope.ts).
-    const meta = async (): Promise<MetaData> => scopeMeta((await env.KV.get('meta', 'json')) ?? (await pull(env)), user!)
+    // Managers and salespeople get only their assigned campaigns' data (server/scope.ts);
+    // a salesperson set to "Only their own" gets only leads assigned to them (server/crm.ts).
+    const raw = async (): Promise<MetaData> => (await env.KV.get('meta', 'json')) ?? (await pull(env))
+    const meta = async (): Promise<MetaData> => scopeCrm(scopeMeta(await raw(), user!), user!, await loadDoc(env.KV))
+    const crm = await handleCrm(req, user!, env.KV, raw, async () => loadAccounts(env.KV))
+    if (crm) return crm
     if (pathname === '/api/meta') {
       // Only the very first visit, before any cron run, waits for Meta.
       return meta().then(
@@ -63,10 +69,15 @@ export default {
       if (status === 200 && user!.role !== 'owner') (body as { scores: Saved }).scores = scopeScores(saved, await meta())
       return json(status, body)
     }
+    if (pathname === '/api/copilot' && req.method === 'POST') {
+      const { status, body } = await runCopilot(await req.text(), env.OPENAI_API_KEY, env.OPENAI_MODEL || 'gpt-5-mini')
+      return json(status, body)
+    }
     return env.ASSETS.fetch(req)
   },
 
   async scheduled(_event: unknown, env: Env) {
-    await pull(env)
+    // New leads get assigned within 10 minutes even when nobody has the app open.
+    await tick(env.KV, await pull(env), await loadAccounts(env.KV))
   },
 }

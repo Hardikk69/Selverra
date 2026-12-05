@@ -1,11 +1,16 @@
-import { useState } from 'react'
+import { useState, type FormEvent } from 'react'
 import { MessageCircle } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import { IconBack, IconCalendar, IconPhone, IconPlus, SourceLogo } from '../components/icons'
 import { AiBadge, Card, CardHead, Pill, Select, Toast } from '../components/ui'
 import { PARTS, SCORES, checkLeads, scoreBusy, useScores } from '../data/score'
+import { getActivity, useCrmStore } from '../data/crm'
+import { CallDialog, moveLead, StageDialog, TaskDialog } from '../components/CrmDialogs'
+import { Modal } from '../components/LeadIO'
+import { can, DOC, samePerson, save, useCrm } from '../data/db'
+import { CopilotCard, EstimatesOrdersCard, LtvOccasionsCard, WishlistCard } from '../components/LeadModules'
 import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS } from '../data/store'
-import { COLLECTIONS, STAGE_COLOR, TEMP_PILL, type Lead, type Stage, type Temp } from '../data/types'
+import { COLLECTIONS, STAGE_COLOR, TEMP_PILL, type Lead, type Stage } from '../data/types'
 
 /** The stages a lead walks through in order. The rest are outcomes, shown apart. */
 const PATH: Stage[] = [
@@ -33,7 +38,7 @@ function Row({
   label: string
   value: string | null
   chip?: string
-  action: string
+  action?: string
   onAction?: () => void
 }) {
   return (
@@ -50,13 +55,15 @@ function Row({
             {chip}
           </span>
         ) : null}
-        <button
-          type="button"
-          onClick={onAction}
-          className="min-h-8 cursor-pointer whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink"
-        >
-          {action}
-        </button>
+        {action ? (
+          <button
+            type="button"
+            onClick={onAction}
+            className="min-h-8 cursor-pointer whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink"
+          >
+            {action}
+          </button>
+        ) : null}
       </div>
     </div>
   )
@@ -64,8 +71,49 @@ function Row({
 
 type Props = {
   go: (r: Route) => void
-  moved: Record<string, Stage>
-  setMoved: (f: (p: Record<string, Stage>) => Record<string, Stage>) => void
+}
+
+type Field = { key: 'name' | 'phone' | 'alt' | 'email' | 'city' | 'birthday' | 'anniversary' | 'address'; label: string; type?: string }
+
+/** Add or change one contact detail. Saving it empty clears it (name, phone and email go back to Meta's). */
+function ContactDialog({ lead, field, value, onClose, onDone }: { lead: Lead; field: Field; value: string; onClose: () => void; onDone: (msg: string) => void }) {
+  const [v, setV] = useState(value)
+  const [err, setErr] = useState('')
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    if (field.key === 'name' && !v.trim()) return setErr('Enter a name.')
+    const error = save([{ t: 'lead', id: lead.id, name: lead.name, patch: { contact: { [field.key]: v } } }])
+    if (error) return setErr(error)
+    onDone(v.trim() ? `${field.label} saved.` : `${field.label} cleared.`)
+  }
+  const cls = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
+  return (
+    <Modal title={`${value ? 'Edit' : 'Add'} ${field.label.toLowerCase()} for ${lead.name}`} onClose={onClose}>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
+          {field.label}
+          {field.key === 'address' ? (
+            <textarea autoFocus rows={3} className={`${cls} py-2`} value={v} onChange={(e) => setV(e.target.value)} />
+          ) : (
+            <input autoFocus type={field.type ?? 'text'} className={cls} value={v} onChange={(e) => setV(e.target.value)} />
+          )}
+        </label>
+        {err ? (
+          <p role="alert" className="m-0 text-sm text-bad">
+            {err}
+          </p>
+        ) : null}
+        <div className="flex justify-end gap-2">
+          <button type="button" onClick={onClose} className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-sm font-semibold text-ink-soft">
+            Cancel
+          </button>
+          <button type="submit" className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-sm font-semibold text-white">
+            Save
+          </button>
+        </div>
+      </form>
+    </Modal>
+  )
 }
 
 export default function LeadDetail(props: Props) {
@@ -89,20 +137,31 @@ export default function LeadDetail(props: Props) {
   )
 }
 
-function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
-  // A drag on the kanban wins over the lead's own stage.
-  const stage = moved[L.id] ?? L.stage
-  const setStage = (next: Stage) => setMoved((p) => ({ ...p, [L.id]: next }))
-  const [rep, setRep] = useState(L.rep)
-  const [status, setStatus] = useState<Temp>(L.status)
-  const [collection, setCollection] = useState(L.collection)
+function LeadView({ L, go }: Props & { L: Lead }) {
+  useCrm()
+  const stage = L.stage
+  const e = DOC.leads[L.id] ?? {}
+  const [dialog, setDialog] = useState<'call' | 'task' | Stage | null>(null)
+  const [field, setField] = useState<Field | null>(null)
+  const c = e.contact ?? {}
+  const editable = can('leads.edit')
+  /** The button for a contact row: Edit when there is a value, + Add when not, nothing without edit rights. */
+  const act = (f: Field, value: string | null | undefined) =>
+    !editable || value?.includes('•')
+      ? {}
+      : { action: value ? 'Edit' : `+ Add ${f.label.toLowerCase()}`, onAction: () => setField(f) }
   const [note, setNote] = useState('')
-  const [notes, setNotes] = useState<{ at: string; who: string; text: string }[]>([])
-  const task = TASKS.find((t) => t.lead === L.name && !t.done)
-  const dupes = L.phone === 'No phone' ? [] : LEADS.filter((l) => l.phone === L.phone && l.id !== L.id)
+  const task = TASKS.find((t) => !t.done && (t.leadId ? t.leadId === L.id : t.lead === L.name))
+  const dupes = samePerson(L)
   const [toast, setToast] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
   useScores()
+  useCrmStore()
+  // The CRM's own log (stages, calls, visits, purchases) with the module activity (wishlist, estimates, orders).
+  const leadActivity = [
+    ...getActivity(L.id),
+    ...(e.log ?? []).map((x, i) => ({ id: `log${i}`, at: x.at, summary: x.text, actor: x.who, detail: '' })),
+  ].sort((x, y) => y.at.localeCompare(x.at))
   const autoChecking = scoreBusy()
   const ai = SCORES[L.id]
   const aiCheck = async () => {
@@ -112,23 +171,29 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
   }
 
   const reached = PATH.indexOf(stage)
+  /** Save, and say what went wrong if it was refused. */
+  const edit = (patch: { rep?: string; status?: string; collection?: string }, ok: string) =>
+    setToast(save([{ t: 'lead', id: L.id, name: L.name, patch }]) ?? ok)
 
   const addNote = () => {
     const text = note.trim()
     if (!text) return
-    setNotes((n) => [{ at: 'Just now', who: rep, text }, ...n])
-    setNote('')
-    setToast('Note saved on this lead.')
+    const err = save([{ t: 'note', id: L.id, text }])
+    if (!err) setNote('')
+    setToast(err ?? 'Note saved on this lead.')
   }
 
   const changeStage = (pick: Stage) => {
     if (pick === stage) return
-    setStage(pick)
-    setToast(
-      pick === 'Purchased'
-        ? 'Moved to Purchased. Add what they bought and the amount.'
-        : 'Moved to ' + pick + '. The next follow-up task was created.',
-    )
+    if (!can('leads.stage')) return setToast('You are not allowed to change stages.')
+    const r = moveLead(L, pick)
+    if (r === 'detail') setDialog(pick)
+    else setToast(r ?? `Moved to ${pick}.`)
+  }
+  const closeDialog = () => setDialog(null)
+  const dialogDone = (msg: string) => {
+    setDialog(null)
+    setToast(msg)
   }
 
   return (
@@ -154,7 +219,7 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
                 <SourceLogo source={L.source} size={22} />
                 {L.name}
               </h1>
-              <Pill tone={TEMP_PILL[status]}>{status}</Pill>
+              <Pill tone={TEMP_PILL[L.status]}>{L.status}</Pill>
               <AiBadge s={ai} />
               <span className="flex items-center gap-2 rounded-md bg-[#F3F0EE] px-2 py-1 text-xs font-medium text-[#3F3A36]">
                 <span
@@ -166,26 +231,29 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
               </span>
             </div>
             <p className="m-0 text-sm text-ink-soft">
-              {L.phone} · {collection}
+              {L.phone} · {L.collection}
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
+              onClick={() => setDialog('call')}
               className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink"
             >
               <IconPhone />
-              {L.phone === 'No phone' ? 'Add phone to call' : 'Call'}
+              Log call
             </button>
             <button
               type="button"
+              onClick={() => setDialog('Visit scheduled')}
               className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink"
             >
               <IconCalendar size={16} />
-              Schedule visit
+              {e.visitAt ? 'Change visit' : 'Schedule visit'}
             </button>
             <button
               type="button"
+              onClick={() => setDialog('task')}
               className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] bg-rail px-3.5 text-[13px] font-semibold text-white"
             >
               <IconPlus />
@@ -227,10 +295,7 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
                 key={s}
                 type="button"
                 aria-pressed={stage === s}
-                onClick={() => {
-                  setStage(s)
-                  setToast('Marked as ' + s + '. No follow-up task was created.')
-                }}
+                onClick={() => changeStage(s)}
                 className={`min-h-8 cursor-pointer whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-semibold ${
                   stage === s ? 'border-ink bg-chip text-ink' : 'border-line bg-surface text-ink-soft'
                 }`}
@@ -241,8 +306,8 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
           </div>
         </div>
         <p className="m-0 -mt-1 text-[12px] text-ink-mute">
-          Click a step to move this lead. Leaving &ldquo;Messaged&rdquo; asks for the message that was sent;
-          &ldquo;Purchased&rdquo; asks what they bought.
+          Click a step to move this lead. &ldquo;Visit scheduled&rdquo; asks for the time, &ldquo;Future contact&rdquo; for the date,
+          and &ldquo;Purchased&rdquo; for what they bought. The follow-up tasks are made for you.
         </p>
       </Card>
 
@@ -252,7 +317,12 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
           <Card className="flex flex-col gap-1">
             <CardHead title="Contact information" aside="Missing details can be added by hand" />
             <dl className="m-0 flex flex-col">
-              <Row label="Full name" value={L.name} chip={L.answers[0]?.[0] === 'Form' ? 'From form' : 'From Meta'} action="Edit" />
+              <Row
+                label="Full name"
+                value={L.name}
+                chip={c.name ? 'Edited' : L.answers[0]?.[0] === 'Form' ? 'From form' : 'From Meta'}
+                {...act({ key: 'name', label: 'Name' }, L.name)}
+              />
               {L.metaName && L.metaName !== L.name ? (
                 <Row
                   label="Meta name"
@@ -267,23 +337,25 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
                   }
                 />
               ) : null}
-              <Row
-                label="Phone"
-                value={L.phone === 'No phone' ? null : L.phone}
-                chip={L.phone === 'No phone' ? undefined : 'From Meta'}
-                action={L.phone === 'No phone' ? '+ Add phone' : 'Edit'}
-              />
-              <Row label="Alternate phone" value={null} action="+ Add alternate phone" />
-              <Row
-                label="Email"
-                value={L.email || null}
-                chip={L.email ? 'From Meta' : undefined}
-                action={L.email ? 'Edit' : '+ Add email'}
-              />
-              <Row label="City / area" value={null} action="+ Add city" />
-              <Row label="Birthday" value={null} action="+ Add birthday" />
-              <Row label="Anniversary" value={null} action="+ Add anniversary" />
-              <Row label="Address" value={null} action="+ Add address" />
+              {(
+                [
+                  [{ key: 'phone', label: 'Phone', type: 'tel' }, L.phone === 'No phone' ? null : L.phone, c.phone ? 'Edited' : 'From Meta'],
+                  [{ key: 'alt', label: 'Alternate phone', type: 'tel' }, c.alt, undefined],
+                  [{ key: 'email', label: 'Email', type: 'email' }, L.email || null, c.email ? 'Edited' : 'From Meta'],
+                  [{ key: 'city', label: 'City / area' }, c.city, undefined],
+                  [{ key: 'birthday', label: 'Birthday', type: 'date' }, c.birthday, undefined],
+                  [{ key: 'anniversary', label: 'Anniversary', type: 'date' }, c.anniversary, undefined],
+                  [{ key: 'address', label: 'Address' }, c.address, undefined],
+                ] as [Field, string | null | undefined, string | undefined][]
+              ).map(([f, value, chip]) => (
+                <Row
+                  key={f.key}
+                  label={f.label}
+                  value={value || null}
+                  chip={value ? chip : undefined}
+                  {...act(f, value)}
+                />
+              ))}
             </dl>
           </Card>
 
@@ -370,8 +442,25 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
             </Card>
           ) : null}
 
+          <CopilotCard lead={L} onApplyCollection={(c) => edit({ collection: c }, `Collection set to ${c}.`)} onToast={setToast} />
+
+          <WishlistCard lead={L} onToast={setToast} />
+
+          <EstimatesOrdersCard lead={L} onToast={setToast} />
+
           <Card className="flex flex-col gap-1">
-            <CardHead title="Activity" aside="1 entry" />
+            <CardHead title="Activity" aside={`${leadActivity.length + 1} ${leadActivity.length === 0 ? 'entry' : 'entries'}`} />
+            {/* Newest first. */}
+            {leadActivity.map((a) => (
+              <div key={a.id} className="grid gap-x-4 gap-y-0.5 border-b border-line-soft py-2.5 [grid-template-columns:minmax(90px,110px)_1fr]">
+                <span className="text-xs text-ink-mute">
+                  {new Date(a.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+                </span>
+                <span className="text-[13px] font-semibold text-ink">{a.summary}</span>
+                <span className="text-[11px] text-ink-mute">{a.actor}</span>
+                {a.detail ? <p className="m-0 text-xs text-ink-mute">{a.detail}</p> : <span />}
+              </div>
+            ))}
             <div className="grid gap-x-4 gap-y-0.5 py-3 [grid-template-columns:minmax(90px,110px)_1fr]">
               <span className="text-xs text-ink-mute">{L.received}</span>
               <span className="text-[13px] font-semibold text-ink">Lead created from {L.source}</span>
@@ -384,22 +473,57 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
         <div className="flex min-w-0 flex-col gap-4">
           <Card className="flex flex-col gap-3">
             <CardHead title="Owner & status" />
-            <Select label="Salesperson" value={rep} options={SALES} onChange={setRep} wide />
-            <Select
-              label="Status"
-              value={status}
-              options={['Hot', 'Warm', 'Cold']}
-              onChange={(v) => setStatus(v as Temp)}
-              wide
-            />
-            <Select
-              label="Collection"
-              value={collection}
-              options={COLLECTIONS}
-              onChange={setCollection}
-              wide
-            />
+            {can('leads.assign') ? (
+              <Select label="Salesperson" value={L.rep} options={SALES} onChange={(v) => edit({ rep: v }, `Assigned to ${v}.`)} wide />
+            ) : (
+              <p className="m-0 text-[13px] text-ink-soft">Salesperson: <strong className="text-ink">{L.rep}</strong></p>
+            )}
+            {can('leads.edit') ? (
+              <>
+                <Select label="Status" value={L.status} options={['Hot', 'Warm', 'Cold']} onChange={(v) => edit({ status: v }, `Marked ${v}.`)} wide />
+                <Select label="Collection" value={L.collection} options={COLLECTIONS} onChange={(v) => edit({ collection: v }, `Collection set to ${v}.`)} wide />
+              </>
+            ) : null}
           </Card>
+
+          {e.purchase ? (
+            <Card className="flex flex-col gap-1.5">
+              <CardHead title="Purchase" aside={e.purchase.bill ? `Bill ${e.purchase.bill}` : undefined} />
+              <p className="m-0 text-xl font-bold text-[#15803D]">₹{e.purchase.amount.toLocaleString('en-IN')}</p>
+              <p className="m-0 text-[13px] text-ink">
+                {e.purchase.items}
+                {e.purchase.weight ? ` · ${e.purchase.weight}` : ''}
+              </p>
+              {e.purchase.at ? (
+                <span className="text-xs text-ink-mute">{new Date(e.purchase.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
+              ) : null}
+            </Card>
+          ) : null}
+
+          {e.visitAt ? (
+            <Card className="flex flex-col gap-1.5">
+              <CardHead
+                title="Store visit"
+                aside={
+                  <a href="#/visits" onClick={(ev) => (ev.preventDefault(), go('visits'))} className="text-[13px] font-semibold">
+                    Visits
+                  </a>
+                }
+              />
+              <p className="m-0 text-[13px] font-semibold text-ink">
+                {new Date(e.visitAt).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+              </p>
+              <span className="text-xs text-ink-mute">
+                {e.visit?.arrived
+                  ? `Came in${e.visit.consultant ? ` · with ${e.visit.consultant}` : ''}${e.visit.outcome ? ` · ${e.visit.outcome}` : ''}`
+                  : e.visit?.noShow
+                    ? 'Did not come'
+                    : e.visit?.confirmed
+                      ? 'Confirmed'
+                      : 'Not confirmed yet'}
+              </span>
+            </Card>
+          ) : null}
 
           <Card className="flex flex-col gap-3">
             <CardHead
@@ -429,6 +553,7 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
             )}
             <button
               type="button"
+              onClick={() => setDialog('task')}
               className="min-h-10 cursor-pointer rounded-[10px] border border-line bg-surface text-[13px] font-semibold text-ink"
             >
               + Add task for this lead
@@ -459,11 +584,11 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
                 Save note
               </button>
             ) : null}
-            {notes.map((n, i) => (
+            {(e.notes ?? []).map((n, i) => (
               <div key={i} className="flex flex-col gap-1 rounded-[10px] bg-well p-3">
-                <p className="m-0 text-[13px] text-ink">{n.text}</p>
+                <p className="m-0 whitespace-pre-wrap text-[13px] text-ink">{n.text}</p>
                 <span className="text-xs text-ink-mute">
-                  {n.who} · {n.at}
+                  {n.who} · {new Date(n.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
                 </span>
               </div>
             ))}
@@ -514,19 +639,59 @@ function LeadView({ L, go, moved, setMoved }: Props & { L: Lead }) {
             </p>
           </Card>
 
+          <LtvOccasionsCard lead={L} onToast={setToast} />
+
           <Card className="flex flex-col gap-2">
-            <CardHead title="Duplicate check" />
-            <p className="m-0 text-[13px] text-plum">
-              {L.phone === 'No phone'
-                ? 'No phone number yet. Once one is added, the CRM checks it for repeat enquiries.'
-                : dupes.length
-                  ? `Same phone as ${dupes.map((d) => d.name).join(', ')}.`
-                  : 'No other lead has this phone number.'}
-            </p>
+            <CardHead title="Repeat customer check" aside={dupes.length ? `${dupes.length + 1} enquiries` : undefined} />
+            {dupes.length ? (
+              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                {dupes.map((d) => {
+                  const p = DOC.leads[d.id]?.purchase
+                  return (
+                    <li key={d.id} className="flex flex-col gap-0.5 rounded-[10px] bg-well p-2.5 text-[13px]">
+                      <a
+                        href="#/lead"
+                        onClick={(ev) => {
+                          ev.preventDefault()
+                          OPEN_LEAD.id = d.id
+                          go('lead')
+                        }}
+                        className="font-semibold text-plum no-underline"
+                      >
+                        {d.name}
+                      </a>
+                      <span className="text-xs text-ink-mute">
+                        {d.source} · {d.received} · {d.stage} · {d.rep}
+                      </span>
+                      {p ? <span className="text-xs font-semibold text-[#15803D]">Bought {p.items} · ₹{p.amount.toLocaleString('en-IN')}</span> : null}
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="m-0 text-[13px] text-ink-mute">
+                {L.phone === 'No phone' && !L.email ? 'No phone or email yet to match on.' : 'No other lead has this phone or email.'}
+              </p>
+            )}
           </Card>
         </div>
       </section>
 
+      {dialog === 'call' ? <CallDialog lead={L} onClose={closeDialog} onDone={dialogDone} /> : null}
+      {dialog === 'task' ? <TaskDialog lead={L} assign={can('tasks.assign') === true} onClose={closeDialog} onDone={dialogDone} /> : null}
+      {dialog && dialog !== 'call' && dialog !== 'task' ? <StageDialog leads={[L]} to={dialog} onClose={closeDialog} onDone={dialogDone} /> : null}
+      {field ? (
+        <ContactDialog
+          lead={L}
+          field={field}
+          value={field.key === 'name' ? L.name : field.key === 'phone' ? (L.phone === 'No phone' ? '' : L.phone) : field.key === 'email' ? L.email : (c[field.key] ?? '')}
+          onClose={() => setField(null)}
+          onDone={(msg) => {
+            setField(null)
+            setToast(msg)
+          }}
+        />
+      ) : null}
       {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
     </>
   )

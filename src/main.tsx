@@ -4,7 +4,7 @@ import './index.css'
 import { fetchMe, listUsers, SESSION, setMembers } from './data/auth'
 import { loadMeta } from './data/meta'
 import { checkAll, loadScores } from './data/score'
-import { restoreAddedLeads } from './data/store'
+import { loadCrm } from './data/db'
 
 const render = (node: ReactNode) =>
   createRoot(document.getElementById('root')!).render(<StrictMode>{node}</StrictMode>)
@@ -26,9 +26,8 @@ async function start() {
     () => null,
     (e: Error) => (console.error(e), e.message),
   )
-  // Leads added by hand or imported come back whether or not Meta loaded.
-  restoreAddedLeads()
-  await Promise.all([scores, staff])
+  // The CRM doc (stages, owners, tasks, added leads) goes over the Meta leads, whether or not Meta loaded.
+  await Promise.all([scores, staff, loadCrm().catch((e: Error) => console.error('Could not load the CRM:', e))])
   const { default: App } = await import('./App')
   render(
     <>
