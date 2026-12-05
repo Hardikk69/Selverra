@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type { Route } from '../components/Shell'
 import { IconPlus } from '../components/icons'
-import { Avatar, Card, PageHead, Select, Toast } from '../components/ui'
+import { Avatar, Card, PageHead, Segmented, Select, Toast } from '../components/ui'
 import { AUTO_RULES, can, DOC, save, useCrm } from '../data/db'
 import { SESSION } from '../data/auth'
 import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, dayIso, saveTasks, taskWhen } from '../data/store'
@@ -29,6 +29,9 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
   useCrm()
   const list = TASKS
   const [whose, setWhose] = useState('Everyone')
+  const [view, setViewState] = useState<'list' | 'board'>(() => (localStorage.getItem('tasks.view') === 'board' ? 'board' : 'list'))
+  const setView = (v: 'list' | 'board') => (localStorage.setItem('tasks.view', v), setViewState(v))
+  const [over, setOver] = useState<string | null>(null)
   const [form, setForm] = useState(BLANK)
   const [toast, setToast] = useState<{ text: string; undo?: Task[] } | null>(null)
   const auto = DOC.settings.auto
@@ -94,6 +97,81 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
     ;(m[k] ??= []).push(t)
     return m
   }, {})
+  const tomorrow = later.filter((t) => t.date === dayIso(1))
+  const future = later.filter((t) => t.date !== dayIso(1))
+  /** Board columns. Dropping a card on a column moves it to that day, keeping its time. */
+  const columns: { id: string; title: string; items: Task[]; tone: string; date?: string }[] = [
+    { id: 'overdue', title: 'Overdue', items: overdue, tone: 'text-bad' },
+    { id: 'today', title: 'Today', items: today, tone: 'text-ink', date: dayIso() },
+    { id: 'tomorrow', title: 'Tomorrow', items: tomorrow, tone: 'text-ink', date: dayIso(1) },
+    { id: 'future', title: 'In future', items: future, tone: 'text-ink-soft', date: dayIso(2) },
+  ]
+  const dropOn = (date: string, label: string) => (e: React.DragEvent) => {
+    e.preventDefault()
+    setOver(null)
+    const t = list.find((x) => x.id === e.dataTransfer.getData('text/plain'))
+    if (!t || t.date === date) return
+    // Already in the future: dropping on "In future" keeps its date.
+    if (label === 'In future' && t.due === 'upcoming' && t.date !== dayIso(1)) return
+    const at = t.at ?? '10:00'
+    update(t.id, { date, at, ...taskWhen(date, at) }, `Moved to ${label.toLowerCase()}.`)
+  }
+
+  const card = (t: Task) => {
+    const [initials, bg] = avatar(t.rep)
+    return (
+      <article
+        key={t.id}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('text/plain', t.id)
+          e.dataTransfer.effectAllowed = 'move'
+        }}
+        onDragEnd={() => setOver(null)}
+        className="flex cursor-grab flex-col gap-2 rounded-xl border border-[#E2DCD8] bg-surface p-3 active:cursor-grabbing"
+      >
+        <div className="flex items-start gap-2">
+          <button
+            type="button"
+            onClick={() => toggle(t)}
+            aria-label={`Mark done: ${t.title}`}
+            className="mt-px flex h-[18px] w-[18px] shrink-0 cursor-pointer items-center justify-center rounded-full border-2 border-[#CFC6C2] bg-surface p-0 text-transparent hover:border-plum hover:text-plum"
+          >
+            <svg width="10" height="10" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px] font-semibold text-ink">
+            {t.urgent ? <span title="High priority" className="h-2 w-2 shrink-0 rounded-full bg-bad" /> : null}
+            <span className="break-words">{t.title}</span>
+          </span>
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs text-ink-soft">
+          <span className={`rounded-md px-1.5 py-px text-[11px] font-semibold ${TASK_CHIP[t.type]}`}>{t.type}</span>
+          {t.lead && LEADS.some((l) => l.name === t.lead) ? (
+            <button type="button" draggable={false} onClick={() => openLead(t.lead, t.leadId)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-plum underline">
+              {t.lead}
+            </button>
+          ) : t.lead ? (
+            <span>{t.lead}</span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2 border-t border-line-soft pt-2 text-xs">
+          <span className={`font-semibold tabular-nums ${t.due === 'overdue' ? 'text-bad' : 'text-ink'}`}>
+            {t.date && t.due !== 'today' && t.date !== dayIso(1) ? dayLabel(t.date).split(',')[0] + ' · ' : ''}
+            {t.at ?? t.time}
+          </span>
+          {t.rep !== 'Unassigned' ? (
+            <span className="ml-auto flex min-w-0 items-center gap-1.5 text-ink-soft" title={t.rep}>
+              <span className="truncate">{t.rep}</span>
+              <Avatar initials={initials} bg={bg} />
+            </span>
+          ) : null}
+        </div>
+      </article>
+    )
+  }
+
   const people = [...new Set([...SALESPEOPLE, ...list.map((t) => t.rep)])].filter((r) => r && r !== 'Unassigned')
   const autoOn = AUTO_LIST.filter((r) => auto[r.id] !== false).length
 
@@ -197,6 +275,15 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             : 'Nothing waiting. Add a task below.'
         }
       >
+        <Segmented
+          label="View"
+          value={view}
+          onChange={setView}
+          options={[
+            { id: 'list', label: 'List' },
+            { id: 'board', label: 'Board' },
+          ]}
+        />
         {people.length ? <Select label="Whose tasks" value={whose} options={['Everyone', ...people]} onChange={setWhose} /> : null}
       </PageHead>
 
@@ -277,6 +364,38 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             Type a task above and press Enter. Follow-ups the CRM makes on its own will show up here too.
           </p>
         </Card>
+      ) : view === 'board' ? (
+        <div className="overflow-x-auto pb-2">
+          <div className="grid min-w-[960px] grid-cols-4 items-stretch gap-3">
+            {columns.map((c) => (
+              <section
+                key={c.id}
+                aria-label={c.title}
+                onDragOver={
+                  c.date
+                    ? (e) => {
+                        e.preventDefault()
+                        e.dataTransfer.dropEffect = 'move'
+                        if (over !== c.id) setOver(c.id)
+                      }
+                    : undefined
+                }
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null)
+                }}
+                onDrop={c.date ? dropOn(c.date, c.title) : undefined}
+                className={`flex min-h-[50vh] flex-col gap-2.5 rounded-[14px] bg-well p-3 ${over === c.id ? 'outline-2 outline-dashed outline-rail' : ''}`}
+              >
+                <h2 className={`m-0 flex items-center gap-2 px-1 text-sm font-semibold ${c.tone}`}>
+                  {c.title}
+                  <span className="ml-auto rounded-full bg-surface px-2.5 py-0.5 text-xs font-semibold text-ink-soft">{c.items.length}</span>
+                </h2>
+                {c.items.map(card)}
+                {c.items.length === 0 ? <p className="m-0 px-1 py-4 text-center text-xs text-ink-mute">Nothing here</p> : null}
+              </section>
+            ))}
+          </div>
+        </div>
       ) : (
         <>
           {section('Overdue', overdue, 'text-bad')}

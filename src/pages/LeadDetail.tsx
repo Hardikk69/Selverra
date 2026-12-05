@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { MessageCircle } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import { IconBack, IconCalendar, IconPhone, IconPlus, SourceLogo } from '../components/icons'
-import { AiBadge, Card, CardHead, Pill, Select, Toast } from '../components/ui'
+import { AiBadge, Card, CardHead, Pill, Segmented, Select, Toast } from '../components/ui'
 import { PARTS, SCORES, checkLeads, scoreBusy, useScores } from '../data/score'
 import { getActivity, useCrmStore } from '../data/crm'
 import { CallDialog, moveLead, StageDialog, TaskDialog } from '../components/CrmDialogs'
@@ -143,6 +143,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
   const e = DOC.leads[L.id] ?? {}
   const [dialog, setDialog] = useState<'call' | 'task' | Stage | null>(null)
   const [field, setField] = useState<Field | null>(null)
+  const [tab, setTab] = useState<'overview' | 'profile' | 'quotes' | 'activity'>('overview')
   const c = e.contact ?? {}
   const editable = can('leads.edit')
   /** The button for a contact row: Edit when there is a value, + Add when not, nothing without edit rights. */
@@ -311,163 +312,267 @@ function LeadView({ L, go }: Props & { L: Lead }) {
         </p>
       </Card>
 
-      {/* Left: the lead's own details. Right: who owns it and what happens next. */}
-      <section className="grid items-start gap-4 [grid-template-columns:minmax(0,1fr)] lg:[grid-template-columns:minmax(0,1.9fr)_minmax(250px,1fr)]">
+      {/* Left: tabbed workspace so only one focused view is shown at a time. Right: owner, task, notes. */}
+      <section className="grid items-start gap-4 [grid-template-columns:minmax(0,1fr)] lg:[grid-template-columns:minmax(0,1.9fr)_minmax(270px,1fr)]">
         <div className="flex min-w-0 flex-col gap-4">
-          <Card className="flex flex-col gap-1">
-            <CardHead title="Contact information" aside="Missing details can be added by hand" />
-            <dl className="m-0 flex flex-col">
-              <Row
-                label="Full name"
-                value={L.name}
-                chip={c.name ? 'Edited' : L.answers[0]?.[0] === 'Form' ? 'From form' : 'From Meta'}
-                {...act({ key: 'name', label: 'Name' }, L.name)}
-              />
-              {L.metaName && L.metaName !== L.name ? (
-                <Row
-                  label="Meta name"
-                  value={L.metaName}
-                  chip="Meta profile"
-                  action="Copy"
-                  onAction={() =>
-                    navigator.clipboard.writeText(L.metaName).then(
-                      () => setToast('Meta name copied.'),
-                      () => setToast('Could not copy the name.'),
-                    )
-                  }
-                />
-              ) : null}
-              {(
-                [
-                  [{ key: 'phone', label: 'Phone', type: 'tel' }, L.phone === 'No phone' ? null : L.phone, c.phone ? 'Edited' : 'From Meta'],
-                  [{ key: 'alt', label: 'Alternate phone', type: 'tel' }, c.alt, undefined],
-                  [{ key: 'email', label: 'Email', type: 'email' }, L.email || null, c.email ? 'Edited' : 'From Meta'],
-                  [{ key: 'city', label: 'City / area' }, c.city, undefined],
-                  [{ key: 'birthday', label: 'Birthday', type: 'date' }, c.birthday, undefined],
-                  [{ key: 'anniversary', label: 'Anniversary', type: 'date' }, c.anniversary, undefined],
-                  [{ key: 'address', label: 'Address' }, c.address, undefined],
-                ] as [Field, string | null | undefined, string | undefined][]
-              ).map(([f, value, chip]) => (
-                <Row
-                  key={f.key}
-                  label={f.label}
-                  value={value || null}
-                  chip={value ? chip : undefined}
-                  {...act(f, value)}
-                />
-              ))}
-            </dl>
-          </Card>
+          <Segmented
+            label="Lead sections"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { id: 'overview', label: 'Overview' },
+              { id: 'profile', label: dupes.length ? `Profile & source (${dupes.length + 1})` : 'Profile & source' },
+              { id: 'quotes', label: 'Wishlist & quotes' },
+              { id: 'activity', label: `Activity (${leadActivity.length + 1})` },
+            ]}
+          />
 
-          <Card className="flex flex-col gap-3">
-            <CardHead
-              title="Where this lead came from"
-              aside={
-                <span className="rounded-md bg-chip px-2 py-0.5 text-[11px] font-medium text-ink-soft">
-                  Filled in automatically from Meta
-                </span>
-              }
-            />
-            <dl className="m-0 grid gap-x-6 gap-y-3 text-[13px] [grid-template-columns:repeat(auto-fit,minmax(170px,1fr))]">
-              {(
-                [
-                  ['Source', L.source],
-                  ['Received', L.received],
-                  ['Campaign', L.campaign],
-                  ['Ad set', L.adset],
-                ] as [string, string][]
-              ).map(([k, v]) => (
-                <div key={k} className="flex flex-col gap-0.5">
-                  <dt className="text-ink-mute">{k}</dt>
-                  <dd className="m-0 font-medium">{v}</dd>
+          {tab === 'overview' ? (
+            <>
+              {dupes.length ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] border border-[#F3D3CD] bg-[#FFF4F2] px-4 py-2.5 text-[13px] text-[#5C1610]">
+                  <span>
+                    <strong>Repeat enquiry:</strong> {dupes.length} other lead{dupes.length === 1 ? '' : 's'} with the same phone/email.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setTab('profile')}
+                    className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-plum underline"
+                  >
+                    View matches →
+                  </button>
                 </div>
-              ))}
-            </dl>
-            {L.answers.length ? (
-              <dl className="m-0 flex flex-col gap-2 rounded-[10px] bg-well p-3 text-[13px]">
-                {L.answers.map(([q, a]) => (
-                  <div key={q} className="flex flex-col gap-0.5">
-                    <dt className="text-xs text-ink-mute">{q}</dt>
-                    <dd className="m-0 break-all text-ink">
-                      {/^https?:\/\//.test(a) ? (
-                        <span className="flex items-start gap-2">
-                          <a href={a} target="_blank" rel="noreferrer" className="min-w-0 font-medium text-plum">
-                            {a}
-                          </a>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              navigator.clipboard.writeText(a).then(
-                                () => setToast('Link copied.'),
-                                () => setToast('Could not copy the link.'),
-                              )
-                            }
-                            className="shrink-0 cursor-pointer rounded-md border border-line bg-white px-2 py-0.5 text-xs font-medium text-ink-soft hover:text-ink"
-                          >
-                            Copy link
-                          </button>
-                        </span>
-                      ) : (
-                        a
-                      )}
-                    </dd>
-                  </div>
-                ))}
-              </dl>
-            ) : null}
-          </Card>
+              ) : null}
 
-          {L.thread.length ? (
-            <Card className="flex flex-col gap-3">
-              <CardHead
-                title={L.source.includes('comment') ? 'Comments' : 'Conversation'}
-                aside={`${L.thread.length} message${L.thread.length === 1 ? '' : 's'}`}
-              />
-              <ol className="m-0 flex max-h-[480px] list-none flex-col gap-2 overflow-y-auto p-0">
-                {L.thread.map((m, i) => (
-                  <li key={i} className={`flex max-w-[85%] flex-col gap-0.5 ${m.me ? 'items-end self-end' : 'items-start'}`}>
-                    <span
-                      className={`whitespace-pre-wrap break-words rounded-[10px] px-3 py-2 text-[13px] ${m.me ? 'bg-chip text-ink-soft' : 'bg-well text-ink'}`}
-                    >
-                      {!m.me && <MessageCircle size={14} aria-hidden className="mr-1.5 inline align-[-2px] text-plum" />}
-                      {m.text}
-                    </span>
-                    <span className="text-[11px] text-ink-mute">
-                      {m.me ? 'You · ' : ''}
-                      {new Date(m.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
-                    </span>
-                  </li>
-                ))}
-              </ol>
-            </Card>
+              <Card className="grid gap-3 text-[13px] sm:grid-cols-3">
+                <div>
+                  <span className="block text-xs text-ink-mute">Phone &amp; email</span>
+                  <span className="font-semibold text-ink">{L.phone}</span>
+                  {L.email ? <span className="block truncate text-xs text-ink-soft">{L.email}</span> : null}
+                </div>
+                <div>
+                  <span className="block text-xs text-ink-mute">Source &amp; campaign</span>
+                  <span className="font-semibold text-ink">{L.source}</span>
+                  <span className="block truncate text-xs text-ink-soft">{L.campaign}</span>
+                </div>
+                <div>
+                  <span className="block text-xs text-ink-mute">Received</span>
+                  <span className="font-semibold text-ink">{L.received}</span>
+                  {c.city ? <span className="block text-xs text-ink-soft">{c.city}</span> : null}
+                </div>
+              </Card>
+
+              {L.thread.length ? (
+                <Card className="flex flex-col gap-3">
+                  <CardHead
+                    title={L.source.includes('comment') ? 'Comments' : 'Conversation'}
+                    aside={`${L.thread.length} message${L.thread.length === 1 ? '' : 's'}`}
+                  />
+                  <ol className="m-0 flex max-h-[420px] list-none flex-col gap-2 overflow-y-auto p-0">
+                    {L.thread.map((m, i) => (
+                      <li key={i} className={`flex max-w-[85%] flex-col gap-0.5 ${m.me ? 'items-end self-end' : 'items-start'}`}>
+                        <span
+                          className={`whitespace-pre-wrap break-words rounded-[10px] px-3 py-2 text-[13px] ${m.me ? 'bg-chip text-ink-soft' : 'bg-well text-ink'}`}
+                        >
+                          {!m.me && <MessageCircle size={14} aria-hidden className="mr-1.5 inline align-[-2px] text-plum" />}
+                          {m.text}
+                        </span>
+                        <span className="text-[11px] text-ink-mute">
+                          {m.me ? 'You · ' : ''}
+                          {new Date(m.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+                        </span>
+                      </li>
+                    ))}
+                  </ol>
+                </Card>
+              ) : null}
+
+              {L.answers.length ? (
+                <Card className="flex flex-col gap-2.5">
+                  <CardHead title="Form answers" aside={`${L.answers.length} fields`} />
+                  <dl className="m-0 grid gap-3 sm:grid-cols-2 text-[13px]">
+                    {L.answers.map(([q, a]) => (
+                      <div key={q} className="flex flex-col gap-0.5 rounded-[10px] bg-well p-2.5">
+                        <dt className="text-xs text-ink-mute">{q}</dt>
+                        <dd className="m-0 break-all font-medium text-ink">{a}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </Card>
+              ) : null}
+
+              <CopilotCard lead={L} onApplyCollection={(col) => edit({ collection: col }, `Collection set to ${col}.`)} onToast={setToast} />
+            </>
           ) : null}
 
-          <CopilotCard lead={L} onApplyCollection={(c) => edit({ collection: c }, `Collection set to ${c}.`)} onToast={setToast} />
+          {tab === 'profile' ? (
+            <>
+              <Card className="flex flex-col gap-1">
+                <CardHead title="Contact information" aside="Missing details can be added by hand" />
+                <dl className="m-0 flex flex-col">
+                  <Row
+                    label="Full name"
+                    value={L.name}
+                    chip={c.name ? 'Edited' : L.answers[0]?.[0] === 'Form' ? 'From form' : 'From Meta'}
+                    {...act({ key: 'name', label: 'Name' }, L.name)}
+                  />
+                  {L.metaName && L.metaName !== L.name ? (
+                    <Row
+                      label="Meta name"
+                      value={L.metaName}
+                      chip="Meta profile"
+                      action="Copy"
+                      onAction={() =>
+                        navigator.clipboard.writeText(L.metaName).then(
+                          () => setToast('Meta name copied.'),
+                          () => setToast('Could not copy the name.'),
+                        )
+                      }
+                    />
+                  ) : null}
+                  {(
+                    [
+                      [{ key: 'phone', label: 'Phone', type: 'tel' }, L.phone === 'No phone' ? null : L.phone, c.phone ? 'Edited' : 'From Meta'],
+                      [{ key: 'alt', label: 'Alternate phone', type: 'tel' }, c.alt, undefined],
+                      [{ key: 'email', label: 'Email', type: 'email' }, L.email || null, c.email ? 'Edited' : 'From Meta'],
+                      [{ key: 'city', label: 'City / area' }, c.city, undefined],
+                      [{ key: 'address', label: 'Address' }, c.address, undefined],
+                    ] as [Field, string | null | undefined, string | undefined][]
+                  ).map(([f, value, chip]) => (
+                    <Row
+                      key={f.key}
+                      label={f.label}
+                      value={value || null}
+                      chip={value ? chip : undefined}
+                      {...act(f, value)}
+                    />
+                  ))}
+                </dl>
+              </Card>
 
-          <WishlistCard lead={L} onToast={setToast} />
+              <Card className="flex flex-col gap-3">
+                <CardHead
+                  title="Where this lead came from"
+                  aside={
+                    <span className="rounded-md bg-chip px-2 py-0.5 text-[11px] font-medium text-ink-soft">
+                      Filled in automatically from Meta
+                    </span>
+                  }
+                />
+                <dl className="m-0 grid gap-x-6 gap-y-3 text-[13px] [grid-template-columns:repeat(auto-fit,minmax(170px,1fr))]">
+                  {(
+                    [
+                      ['Source', L.source],
+                      ['Received', L.received],
+                      ['Campaign', L.campaign],
+                      ['Ad set', L.adset],
+                    ] as [string, string][]
+                  ).map(([k, v]) => (
+                    <div key={k} className="flex flex-col gap-0.5">
+                      <dt className="text-ink-mute">{k}</dt>
+                      <dd className="m-0 font-medium">{v}</dd>
+                    </div>
+                  ))}
+                </dl>
+                {L.answers.length ? (
+                  <dl className="m-0 flex flex-col gap-2 rounded-[10px] bg-well p-3 text-[13px]">
+                    {L.answers.map(([q, a]) => (
+                      <div key={q} className="flex flex-col gap-0.5">
+                        <dt className="text-xs text-ink-mute">{q}</dt>
+                        <dd className="m-0 break-all text-ink">
+                          {/^https?:\/\//.test(a) ? (
+                            <span className="flex items-start gap-2">
+                              <a href={a} target="_blank" rel="noreferrer" className="min-w-0 font-medium text-plum">
+                                {a}
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  navigator.clipboard.writeText(a).then(
+                                    () => setToast('Link copied.'),
+                                    () => setToast('Could not copy the link.'),
+                                  )
+                                }
+                                className="shrink-0 cursor-pointer rounded-md border border-line bg-white px-2 py-0.5 text-xs font-medium text-ink-soft hover:text-ink"
+                              >
+                                Copy link
+                              </button>
+                            </span>
+                          ) : (
+                            a
+                          )}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : null}
+              </Card>
 
-          <EstimatesOrdersCard lead={L} onToast={setToast} />
+              <Card className="flex flex-col gap-2">
+                <CardHead title="Repeat customer check" aside={dupes.length ? `${dupes.length + 1} enquiries` : undefined} />
+                {dupes.length ? (
+                  <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                    {dupes.map((d) => {
+                      const p = DOC.leads[d.id]?.purchase
+                      return (
+                        <li key={d.id} className="flex flex-col gap-0.5 rounded-[10px] bg-well p-2.5 text-[13px]">
+                          <a
+                            href="#/lead"
+                            onClick={(ev) => {
+                              ev.preventDefault()
+                              OPEN_LEAD.id = d.id
+                              go('lead')
+                            }}
+                            className="font-semibold text-plum no-underline"
+                          >
+                            {d.name}
+                          </a>
+                          <span className="text-xs text-ink-mute">
+                            {d.source} · {d.received} · {d.stage} · {d.rep}
+                          </span>
+                          {p ? <span className="text-xs font-semibold text-[#15803D]">Bought {p.items} · ₹{p.amount.toLocaleString('en-IN')}</span> : null}
+                        </li>
+                      )
+                    })}
+                  </ul>
+                ) : (
+                  <p className="m-0 text-[13px] text-ink-mute">
+                    {L.phone === 'No phone' && !L.email ? 'No phone or email yet to match on.' : 'No other lead has this phone or email.'}
+                  </p>
+                )}
+              </Card>
+            </>
+          ) : null}
 
-          <Card className="flex flex-col gap-1">
-            <CardHead title="Activity" aside={`${leadActivity.length + 1} ${leadActivity.length === 0 ? 'entry' : 'entries'}`} />
-            {/* Newest first. */}
-            {leadActivity.map((a) => (
-              <div key={a.id} className="grid gap-x-4 gap-y-0.5 border-b border-line-soft py-2.5 [grid-template-columns:minmax(90px,110px)_1fr]">
-                <span className="text-xs text-ink-mute">
-                  {new Date(a.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
-                </span>
-                <span className="text-[13px] font-semibold text-ink">{a.summary}</span>
-                <span className="text-[11px] text-ink-mute">{a.actor}</span>
-                {a.detail ? <p className="m-0 text-xs text-ink-mute">{a.detail}</p> : <span />}
+          {tab === 'quotes' ? (
+            <>
+              <WishlistCard lead={L} onToast={setToast} />
+              <EstimatesOrdersCard lead={L} onToast={setToast} />
+              <LtvOccasionsCard lead={L} onToast={setToast} />
+            </>
+          ) : null}
+
+          {tab === 'activity' ? (
+            <Card className="flex flex-col gap-1">
+              <CardHead title="Action history" aside={`${leadActivity.length + 1} ${leadActivity.length === 0 ? 'entry' : 'entries'}`} />
+              {leadActivity.map((a) => (
+                <div key={a.id} className="grid gap-x-4 gap-y-0.5 border-b border-line-soft py-2.5 [grid-template-columns:minmax(90px,110px)_1fr]">
+                  <span className="text-xs text-ink-mute">
+                    {new Date(a.at).toLocaleString('en-IN', { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}
+                  </span>
+                  <span className="text-[13px] font-semibold text-ink">{a.summary}</span>
+                  <span className="text-[11px] text-ink-mute">{a.actor}</span>
+                  {a.detail ? <p className="m-0 text-xs text-ink-mute">{a.detail}</p> : <span />}
+                </div>
+              ))}
+              <div className="grid gap-x-4 gap-y-0.5 py-3 [grid-template-columns:minmax(90px,110px)_1fr]">
+                <span className="text-xs text-ink-mute">{L.received}</span>
+                <span className="text-[13px] font-semibold text-ink">Lead created from {L.source}</span>
+                <span />
+                <p className="m-0 text-[13px] text-ink-mute">{L.campaign}</p>
               </div>
-            ))}
-            <div className="grid gap-x-4 gap-y-0.5 py-3 [grid-template-columns:minmax(90px,110px)_1fr]">
-              <span className="text-xs text-ink-mute">{L.received}</span>
-              <span className="text-[13px] font-semibold text-ink">Lead created from {L.source}</span>
-              <span />
-              <p className="m-0 text-[13px] text-ink-mute">{L.campaign}</p>
-            </div>
-          </Card>
+            </Card>
+          ) : null}
         </div>
 
         <div className="flex min-w-0 flex-col gap-4">
@@ -597,33 +702,39 @@ function LeadView({ L, go }: Props & { L: Lead }) {
           <Card className="flex flex-col gap-2">
             <CardHead title="AI genuineness" aside={ai ? `${ai.score} / 100` : undefined} />
             {ai ? (
-              <>
-                <AiBadge s={ai} />
-                <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
-                  {(Object.keys(PARTS) as (keyof typeof PARTS)[]).map((k) => (
-                    <div key={k} className="flex justify-between gap-2">
-                      <dt className="capitalize text-ink-mute">{k}</dt>
-                      <dd className="m-0 font-medium text-ink">
-                        {ai.parts[k]} / {PARTS[k]}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
-                {ai.redFlag ? <p className="m-0 text-xs font-semibold text-bad">Red flag: capped at 15</p> : null}
-                <ul className="m-0 flex flex-col gap-1 pl-4 text-[13px] text-ink">
-                  {ai.reasons.map((r) => (
-                    <li key={r}>{r}</li>
-                  ))}
-                </ul>
-                <button
-                  type="button"
-                  onClick={aiCheck}
-                  disabled={checking}
-                  className="min-h-8 w-fit cursor-pointer rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {checking ? 'Checking…' : 'Check again'}
-                </button>
-              </>
+              <details className="group">
+                <summary className="flex cursor-pointer list-none items-center justify-between gap-2 select-none">
+                  <AiBadge s={ai} />
+                  <span className="text-xs font-medium text-plum group-open:hidden">Details ▾</span>
+                  <span className="hidden text-xs font-medium text-plum group-open:inline">Hide ▴</span>
+                </summary>
+                <div className="mt-3 flex flex-col gap-2 border-t border-line-soft pt-2.5">
+                  <dl className="m-0 grid grid-cols-2 gap-x-4 gap-y-1 text-xs">
+                    {(Object.keys(PARTS) as (keyof typeof PARTS)[]).map((k) => (
+                      <div key={k} className="flex justify-between gap-2">
+                        <dt className="capitalize text-ink-mute">{k}</dt>
+                        <dd className="m-0 font-medium text-ink">
+                          {ai.parts[k]} / {PARTS[k]}
+                        </dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {ai.redFlag ? <p className="m-0 text-xs font-semibold text-bad">Red flag: capped at 15</p> : null}
+                  <ul className="m-0 flex flex-col gap-1 pl-4 text-[13px] text-ink">
+                    {ai.reasons.map((r) => (
+                      <li key={r}>{r}</li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    onClick={aiCheck}
+                    disabled={checking}
+                    className="min-h-8 w-fit cursor-pointer rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {checking ? 'Checking…' : 'Check again'}
+                  </button>
+                </div>
+              </details>
             ) : (
               <button
                 type="button"
@@ -633,45 +744,6 @@ function LeadView({ L, go }: Props & { L: Lead }) {
               >
                 {checking || autoChecking ? 'Checking…' : 'Check this lead'}
               </button>
-            )}
-            <p className="m-0 text-xs text-ink-mute">
-              Whether the lead looks real, not whether they will buy. AI can be wrong: use it as a warning only.
-            </p>
-          </Card>
-
-          <LtvOccasionsCard lead={L} onToast={setToast} />
-
-          <Card className="flex flex-col gap-2">
-            <CardHead title="Repeat customer check" aside={dupes.length ? `${dupes.length + 1} enquiries` : undefined} />
-            {dupes.length ? (
-              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-                {dupes.map((d) => {
-                  const p = DOC.leads[d.id]?.purchase
-                  return (
-                    <li key={d.id} className="flex flex-col gap-0.5 rounded-[10px] bg-well p-2.5 text-[13px]">
-                      <a
-                        href="#/lead"
-                        onClick={(ev) => {
-                          ev.preventDefault()
-                          OPEN_LEAD.id = d.id
-                          go('lead')
-                        }}
-                        className="font-semibold text-plum no-underline"
-                      >
-                        {d.name}
-                      </a>
-                      <span className="text-xs text-ink-mute">
-                        {d.source} · {d.received} · {d.stage} · {d.rep}
-                      </span>
-                      {p ? <span className="text-xs font-semibold text-[#15803D]">Bought {p.items} · ₹{p.amount.toLocaleString('en-IN')}</span> : null}
-                    </li>
-                  )
-                })}
-              </ul>
-            ) : (
-              <p className="m-0 text-[13px] text-ink-mute">
-                {L.phone === 'No phone' && !L.email ? 'No phone or email yet to match on.' : 'No other lead has this phone or email.'}
-              </p>
             )}
           </Card>
         </div>

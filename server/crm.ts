@@ -77,7 +77,7 @@ export type Doc = {
 }
 
 export type Op =
-  | { t: 'lead'; id: string; name?: string; patch: Pick<Edit, 'stage' | 'rep' | 'status' | 'collection' | 'purchase' | 'visitAt' | 'contact'> & { followDate?: string } }
+  | { t: 'lead'; id: string; name?: string; patch: Pick<Edit, 'stage' | 'rep' | 'status' | 'collection' | 'purchase' | 'visitAt' | 'contact'> & { followDate?: string; outcome?: string } }
   | { t: 'note'; id: string; text: string }
   | { t: 'call'; id: string; name?: string; outcome: Outcome; note?: string; visitAt?: string; followDate?: string }
   | { t: 'visit'; id: string; name?: string; state: 'confirmed' | 'arrived' | 'no-show' | 'left'; consultant?: string; note?: string }
@@ -313,6 +313,11 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       if (patch.stage !== undefined) {
         const err = setStage(op.id, name, patch.stage, { visitAt: patch.visitAt, followDate: patch.followDate })
         if (err) return err
+        // What happened on that call or message, when the salesperson wrote it down.
+        if (patch.outcome?.trim()) {
+          e.contactedAt ??= at
+          log(op.id, patch.stage === 'Messaged' ? 'message' : 'call', `${patch.stage}: ${patch.outcome.trim()}`)
+        }
       }
     } else if (op.t === 'note') {
       if (!mine(op.id)) return 'You can only add notes to your own leads.'

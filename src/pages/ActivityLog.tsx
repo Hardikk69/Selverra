@@ -4,24 +4,28 @@ import type { Route } from '../components/Shell'
 import { Card, PageHead, Pill, Select } from '../components/ui'
 import { getActivity, useCrmStore, type ActivityEntry, type ActivityType } from '../data/crm'
 import { DOC, useCrm } from '../data/db'
-import { LEADS, OPEN_LEAD } from '../data/store'
+import { LEADS, MEMBERS, OPEN_LEAD, dayIso } from '../data/store'
 
-const TYPES: ('All' | ActivityType)[] = [
-  'All',
-  'stage',
-  'assign',
-  'note',
-  'estimate',
-  'order',
-  'wishlist',
-  'occasion',
-  'reengage',
-  'copilot',
-  'call',
-  'visit',
-  'purchase',
-  'edit',
-]
+/** The kind of work an entry is, in the words the team uses. */
+const KIND: Partial<Record<string, string>> = {
+  call: 'Call',
+  message: 'Message',
+  visit: 'Site visit',
+  stage: 'Stage change',
+  purchase: 'Sale',
+  estimate: 'Sale',
+  order: 'Sale',
+  assign: 'Assignment',
+}
+const kindOf = (type: string) => KIND[type] ?? 'Notes & edits'
+const KINDS = ['All', 'Call', 'Message', 'Site visit', 'Stage change', 'Sale', 'Assignment', 'Notes & edits']
+const ROLES = ['All', 'Owner', 'Manager', 'Salesperson']
+const DATES = ['All time', 'Today', 'Last 7 days', 'Last 30 days']
+const DAYS: Record<string, number> = { Today: 0, 'Last 7 days': 6, 'Last 30 days': 29 }
+
+/** The role of whoever did it. The owner's account is not in the staff list, so an unknown name is the owner. */
+const roleOf = (actor: string) =>
+  ROLES.includes(actor) ? actor : (MEMBERS.find((m) => m.name === actor)?.role ?? 'Owner')
 
 const PAGE_SIZE = 50
 
@@ -40,21 +44,27 @@ export default function ActivityLog({ go }: { go: (r: Route) => void }) {
     )
     return [...team, ...local].sort((a, b) => b.at.localeCompare(a.at))
   }, [v, local])
-  const [type, setType] = useState<'All' | ActivityType>('All')
+  const [f, setF] = useState({ role: 'All', kind: 'All', who: 'All', date: 'All time' })
+  const set = (k: keyof typeof f) => (v: string) => (setF({ ...f, [k]: v }), setPage(1))
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
+    const since = f.date in DAYS ? dayIso(-DAYS[f.date]) : ''
     return all.filter(
       (a) =>
-        (type === 'All' || a.type === type) &&
+        (f.role === 'All' || roleOf(a.actor) === f.role) &&
+        (f.kind === 'All' || kindOf(a.type) === f.kind) &&
+        (f.who === 'All' || a.actor === f.who) &&
+        (!since || new Date(a.at).toLocaleDateString('en-CA') >= since) &&
         (!needle ||
           a.leadName.toLowerCase().includes(needle) ||
           a.summary.toLowerCase().includes(needle) ||
           a.actor.toLowerCase().includes(needle)),
     )
-  }, [all, type, q])
+  }, [all, f, q])
+  const actors = useMemo(() => [...new Set(all.map((a) => a.actor))].sort(), [all])
 
   const totalPages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE))
   const safePage = Math.min(page, totalPages)
@@ -67,12 +77,16 @@ export default function ActivityLog({ go }: { go: (r: Route) => void }) {
     <>
       <PageHead
         title="Activity & Audit Log"
-        sub="Chronological trail of stage moves, notes, estimates, custom orders, and outreach"
-      />
+        sub="Who did what on every lead: calls, messages, visits, stage moves and sales"
+      >
+        <span className="text-[13px] text-ink-mute">
+          <strong className="font-semibold text-ink">{rows.length}</strong> entries
+        </span>
+      </PageHead>
 
-      <Card className="grid gap-3 sm:grid-cols-3">
-        <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute sm:col-span-2">
-          Search lead, action or salesperson
+      <Card className="grid grid-cols-2 items-end gap-3 lg:grid-cols-6">
+        <label className="col-span-2 flex flex-col gap-1 text-xs font-medium text-ink-mute">
+          Search lead or action
           <span className="relative">
             <Search size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-ink-mute" />
             <input
@@ -87,16 +101,10 @@ export default function ActivityLog({ go }: { go: (r: Route) => void }) {
             />
           </span>
         </label>
-        <Select
-          label="Action type"
-          wide
-          value={type}
-          options={TYPES}
-          onChange={(v) => {
-            setType(v as 'All' | ActivityType)
-            setPage(1)
-          }}
-        />
+        <Select wide label="Role" value={f.role} options={ROLES} onChange={set('role')} />
+        <Select wide label="Task type" value={f.kind} options={KINDS} onChange={set('kind')} />
+        <Select wide label="Person" value={f.who} options={['All', ...actors]} onChange={set('who')} />
+        <Select wide label="Date" value={f.date} options={DATES} onChange={set('date')} />
       </Card>
 
       <Card className="p-0">
@@ -110,7 +118,7 @@ export default function ActivityLog({ go }: { go: (r: Route) => void }) {
               <div key={a.id} className="flex flex-wrap items-start justify-between gap-3 px-5 py-3 text-[13px]">
                 <div className="flex min-w-0 flex-col gap-0.5">
                   <div className="flex flex-wrap items-center gap-2">
-                    <Pill tone="bg-chip text-ink-soft">{a.type}</Pill>
+                    <Pill tone="bg-chip text-ink-soft">{kindOf(a.type)}</Pill>
                     <a
                       href="#/lead"
                       onClick={(e) => {

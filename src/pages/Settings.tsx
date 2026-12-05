@@ -286,7 +286,7 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
                 onClick={() => go('teams')}
                 className="min-h-9 cursor-pointer rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink-soft"
               >
-                Edit members in Teams
+                Manage people in Team
               </button>
             </Card>
 

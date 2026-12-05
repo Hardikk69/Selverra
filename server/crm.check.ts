@@ -111,4 +111,10 @@ assert.match(applyOps(k, [{ t: 'lead', id: 'a', patch: { contact: { phone: '+91 
 k.settings.access = { sales: { 'leads.phone': false } }
 assert.equal(viewDoc(k, priya).leads.a.contact!.alt, '+91 98••• •••11')
 
+// A move to a call or message stage can carry what happened; it lands in the lead's history.
+const o = freshDoc()
+assert.equal(applyOps(o, [{ t: 'lead', id: 'L3', name: 'Ria', patch: { stage: 'Call 1', outcome: 'Wants rose gold' } }], owner, now), null)
+assert.deepEqual(o.leads.L3.log!.map((x) => [x.kind, x.text]).at(-1), ['call', 'Call 1: Wants rose gold'])
+assert.ok(o.leads.L3.contactedAt)
+
 console.log('crm.check: ok')

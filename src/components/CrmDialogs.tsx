@@ -15,11 +15,13 @@ const PLAIN = 'min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg
 
 /** Stages that ask for a detail before the move is saved. */
 export const NEEDS_DETAIL: Stage[] = ['Purchased', 'Visit scheduled', 'Future contact']
+/** Stages that are a call or a message: the move asks what came of it (optional). */
+export const ASKS_OUTCOME: Stage[] = ['Messaged', 'Call 1', 'Call 2', 'Call 3', 'Call 4']
 
 /** Move a lead, or say which dialog to open first. Returns an error, 'detail', or null when saved. */
 export function moveLead(l: Lead, to: Stage): string | null {
   if (l.stage === to) return null
-  if (NEEDS_DETAIL.includes(to)) return 'detail'
+  if (NEEDS_DETAIL.includes(to) || ASKS_OUTCOME.includes(to)) return 'detail'
   return save([{ t: 'lead', id: l.id, name: l.name, patch: { stage: to } }])
 }
 
@@ -47,6 +49,7 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
   const [p, setP] = useState({ items: '', weight: '', amount: '', bill: '' })
   const [visitAt, setVisitAt] = useState(`${dayIso(1)}T11:00`)
   const [followDate, setFollowDate] = useState(dayIso(7))
+  const [outcome, setOutcome] = useState('')
   const options = one ? STAGES : STAGES.filter((s) => s !== 'Purchased' && s !== 'Visit scheduled')
 
   const submit = (e: FormEvent) => {
@@ -55,6 +58,7 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
     if (stage === 'Purchased') patch.purchase = { items: p.items, weight: p.weight, amount: Number(p.amount.replace(/[^\d.]/g, '')), bill: p.bill }
     if (stage === 'Visit scheduled') patch.visitAt = visitAt
     if (stage === 'Future contact') patch.followDate = followDate
+    if (ASKS_OUTCOME.includes(stage) && outcome.trim()) patch.outcome = outcome.trim()
     const error = save(leads.filter((l) => l.stage !== stage || stage === 'Visit scheduled').map((l): Op => ({ t: 'lead', id: l.id, name: l.name, patch })))
     if (error) return setErr(error)
     onDone(one ? `${leads[0].name} moved to ${stage}.` : `${leads.length} leads moved to ${stage}.`)
@@ -106,6 +110,20 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
           <label className={LABEL}>
             Contact them again on
             <input type="date" className={INPUT} required min={dayIso()} value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
+          </label>
+        ) : null}
+        {ASKS_OUTCOME.includes(stage) ? (
+          <label className={LABEL}>
+            {stage === 'Messaged' ? 'How did the message go?' : `How did ${stage.toLowerCase()} go?`} (optional)
+            <textarea
+              autoFocus
+              rows={3}
+              className={`${INPUT} py-2`}
+              value={outcome}
+              onChange={(e) => setOutcome(e.target.value)}
+              placeholder={stage === 'Messaged' ? 'Sent the Regalia catalogue, waiting for a reply' : 'Picked up, wants rose gold, budget around ₹2 lakh'}
+            />
+            <span className="font-normal">Saved in the lead's action history.</span>
           </label>
         ) : null}
         {err ? (

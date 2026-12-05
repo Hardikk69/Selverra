@@ -7,7 +7,6 @@ import ActivityLog from './pages/ActivityLog'
 import Calendar from './pages/Calendar'
 import CampaignDetail from './pages/CampaignDetail'
 import Campaigns from './pages/Campaigns'
-import Catalogue from './pages/Catalogue'
 import Dashboard from './pages/Dashboard'
 import LeadDetail from './pages/LeadDetail'
 import { LeadsKanban, LeadsList } from './pages/Leads'
@@ -26,7 +25,6 @@ const ROUTES: Route[] = [
   'leads',
   'kanban',
   'lead',
-  'catalogue',
   'reengage',
   'activity',
   'campaigns',
@@ -75,8 +73,6 @@ export default function App() {
         return <LeadsKanban go={go} />
       case 'lead':
         return <LeadDetail go={go} />
-      case 'catalogue':
-        return <Catalogue />
       case 'reengage':
         return <Reengagement />
       case 'activity':

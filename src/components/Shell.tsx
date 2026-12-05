@@ -1,5 +1,5 @@
 import { Fragment, type ReactNode } from 'react'
-import { BarChart3, Gem, History, Repeat, Store, Users } from 'lucide-react'
+import { BarChart3, History, Repeat, Store, Users } from 'lucide-react'
 import { canAs } from '../data/db'
 import { LEADS, TASKS } from '../data/store'
 import { logout, roleName, SESSION } from '../data/auth'
@@ -32,7 +32,6 @@ export type Route =
   | 'leads'
   | 'kanban'
   | 'lead'
-  | 'catalogue'
   | 'reengage'
   | 'activity'
   | 'campaigns'
@@ -105,7 +104,6 @@ function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
         },
         { route: 'calendar', label: 'My calendar', icon: <IconCalendar />, section: 'Sales' },
         { route: 'visits', label: 'Store visits', icon: <Store size={18} />, section: 'Showroom' },
-        { route: 'catalogue', label: 'Catalogue', icon: <Gem size={18} />, section: 'Showroom' },
       ],
       foot: [{ route: 'settings', label: 'Settings', icon: <IconSettings /> }],
     }
@@ -129,12 +127,11 @@ function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
     },
     { route: 'calendar', label: 'Calendar', icon: <IconCalendar />, section: 'Sales' },
     { route: 'visits', label: 'Store visits', icon: <Store size={18} />, section: 'Showroom' },
-    { route: 'catalogue', label: 'Catalogue', icon: <Gem size={18} />, section: 'Showroom' },
     { route: 'campaigns', label: 'Campaigns', icon: <IconCampaigns />, also: ['campaign'], section: 'Marketing' },
     { route: 'reengage', label: 'Re-engagement', icon: <Repeat size={18} />, section: 'Marketing' },
     { route: 'reports', label: 'Reports', icon: <BarChart3 size={18} />, section: 'Insights' },
     { route: 'activity', label: 'Activity log', icon: <History size={18} />, section: 'Insights' },
-    { route: 'teams', label: 'Teams', icon: <Users size={18} />, section: 'Team' },
+    { route: 'teams', label: 'Team', icon: <Users size={18} />, section: 'Team' },
   ]
   const foot: NavItem[] = [
     { route: 'sync', label: 'Sync Data', icon: <IconSync /> },

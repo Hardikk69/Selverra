@@ -98,6 +98,15 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
       .sort((a, b) => b.revenue - a.revenue || b.won - a.won || b.leads - a.leads)
   }, [leads, v])
 
+  const revenue = leads.reduce((n, l) => n + (DOC.leads[l.id]?.purchase?.amount ?? 0), 0)
+  const kpis: [string, string, string][] = [
+    ['Leads', String(funnel[0].n), 'arrived'],
+    ['Contacted', pct(funnel[1].n, funnel[0].n), `${funnel[1].n} leads`],
+    ['Visits booked', String(funnel[2].n), `${funnel[3].n} came in`],
+    ['Sales', String(funnel[4].n), `${pct(funnel[4].n, funnel[3].n)} of visits`],
+    ['Sales value', inr(revenue), `${pct(funnel[4].n, funnel[0].n)} lead to sale`],
+  ]
+
   const spend = can('dashboard.spend') === true
   const tip = { contentStyle: { borderRadius: 10, border: '1px solid #E2DCD8', fontSize: 12 } }
 
@@ -107,12 +116,22 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
 
-      <section className="grid items-start gap-4 lg:grid-cols-2">
-        <Card className="flex flex-col gap-3">
+      <section className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-5">
+        {kpis.map(([k, n, sub]) => (
+          <Card key={k} className="flex flex-col gap-1">
+            <span className="text-xs font-medium text-ink-mute">{k}</span>
+            <span className="text-2xl font-bold tabular-nums text-ink">{n}</span>
+            <span className="text-xs text-ink-mute">{sub}</span>
+          </Card>
+        ))}
+      </section>
+
+      <section className="grid items-stretch gap-4 lg:grid-cols-2">
+        <Card className="flex flex-col gap-4">
           <CardHead title="Lead funnel" aside="Drop-off from the step before" />
-          <ol className="m-0 flex list-none flex-col gap-2 p-0">
+          <ol className="m-0 flex flex-1 list-none flex-col justify-between gap-3 p-0">
             {funnel.map((s) => (
-              <li key={s.step} className="grid items-center gap-3 [grid-template-columns:110px_1fr_90px]">
+              <li key={s.step} className="grid items-center gap-3 [grid-template-columns:110px_1fr_96px]">
                 <span className="text-[13px] text-ink-soft">{s.step}</span>
                 <span className="h-6 rounded-r-[4px] bg-chip">
                   <span
@@ -127,18 +146,14 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
               </li>
             ))}
           </ol>
-          <p className="m-0 text-xs text-ink-mute">
-            Lead to sale: <strong className="text-ink">{pct(funnel[4].n, funnel[0].n)}</strong> · Visit to sale:{' '}
-            <strong className="text-ink">{pct(funnel[4].n, funnel[3].n)}</strong>
-          </p>
         </Card>
 
-        <Card className="flex flex-col gap-3">
+        <Card className="flex flex-col gap-4">
           <CardHead
             title={by === 'day' ? 'Leads per day, last 30 days' : 'Leads per week, last 12 weeks'}
             aside={<Segmented label="Group by" value={by} options={[{ id: 'day', label: 'Daily' }, { id: 'week', label: 'Weekly' }]} onChange={setBy} />}
           />
-          <div className="h-[220px]">
+          <div className="h-[220px] flex-1">
             <ResponsiveContainer>
               <AreaChart data={volume} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
                 <CartesianGrid stroke={GRID} vertical={false} />
@@ -153,7 +168,7 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
       </section>
 
       {spend ? (
-        <Card className="flex flex-col gap-3">
+        <Card className="flex flex-col gap-4">
           <CardHead title="Ad spend and sales by campaign" aside="Sales are the purchases logged on each campaign's leads" />
           {money.length ? (
             <div className="h-[280px]">

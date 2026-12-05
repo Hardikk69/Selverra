@@ -266,28 +266,6 @@ export function getTeams(): TeamRole[] {
   })
 }
 
-export function createTeamRole(input: Omit<TeamRole, 'id' | 'members' | 'builtIn'>) {
-  const current = getTeams()
-  const id = input.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `role-${Date.now()}`
-  const uniqueId = current.some((t) => t.id === id) ? `${id}-${Date.now().toString().slice(-4)}` : id
-  const created: TeamRole = { ...input, id: uniqueId, members: [] }
-  state = { ...state, teams: [...current, created] }
-  emit()
-  return created
-}
-
-export function updateTeamRole(id: string, patch: Partial<TeamRole>) {
-  const current = getTeams()
-  state = { ...state, teams: current.map((t) => (t.id === id ? { ...t, ...patch } : t)) }
-  emit()
-}
-
-export function deleteTeamRole(id: string) {
-  const current = getTeams()
-  state = { ...state, teams: current.filter((t) => t.id !== id || t.builtIn) }
-  emit()
-}
-
 const makeActivity = (entry: Omit<ActivityEntry, 'id' | 'at'>): ActivityEntry => ({
   ...entry,
   id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -343,13 +321,6 @@ export function toggleWishlistItem(leadId: string, leadName: string, itemId: str
     ].slice(0, 1000),
   }
   emit()
-}
-
-export function addCatalogueItem(item: Omit<CatalogueItem, 'id'>) {
-  const created: CatalogueItem = { ...item, id: `cat-${Date.now()}` }
-  state = { ...state, catalogue: [created, ...state.catalogue] }
-  emit()
-  return created
 }
 
 export function addEstimate(

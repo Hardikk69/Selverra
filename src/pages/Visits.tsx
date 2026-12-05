@@ -3,9 +3,9 @@
 import { useState, type FormEvent } from 'react'
 import { StageDialog } from '../components/CrmDialogs'
 import type { Route } from '../components/Shell'
-import { Card, CardHead, PageHead, Pill, Toast } from '../components/ui'
+import { Card, CardHead, PageHead, Pill, Segmented, Toast } from '../components/ui'
 import { SESSION } from '../data/auth'
-import { DOC, save, useCrm } from '../data/db'
+import { DOC, save, useCrm, type Op } from '../data/db'
 import { LEADS, MEMBERS, OPEN_LEAD, SALESPEOPLE, dayIso, leadBase } from '../data/store'
 import { COLLECTIONS, type Lead } from '../data/types'
 
@@ -23,7 +23,6 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
   const staff = [...new Set([...SALESPEOPLE, ...MEMBERS.filter((m) => m.active).map((m) => m.name), SESSION.user!.name])]
   const [consultant, setConsultant] = useState<Record<string, string>>({})
   const today = dayIso()
-  const week = dayIso(7)
 
   const byId = new Map(LEADS.map((l) => [l.id, l]))
   const booked = Object.entries(DOC.leads)
@@ -31,7 +30,7 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
     .map(([id, e]) => ({ l: byId.get(id)!, e, at: e.visitAt! }))
     .sort((a, b) => a.at.localeCompare(b.at))
   const todays = booked.filter((v) => v.at.startsWith(today))
-  const upcoming = booked.filter((v) => v.at.slice(0, 10) > today && v.at.slice(0, 10) <= week)
+  const upcoming = booked.filter((v) => v.at.slice(0, 10) > today)
   const waiting = todays.filter((v) => !v.e.visit?.arrived && !v.e.visit?.noShow)
   const inStore = todays.filter((v) => v.e.visit?.arrived)
 
@@ -44,15 +43,18 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
     go('lead')
   }
 
-  // Walk-in: a new lead that is already in the store.
-  const [w, setW] = useState({ name: '', phone: '', collection: '—', consultant: SESSION.user!.name })
-  const walkIn = (ev: FormEvent) => {
+  // Walk-in now, or a visit booked for later. A name picked from the list reuses that lead; any other name adds one.
+  const [mode, setMode] = useState<'now' | 'later'>('now')
+  const [w, setW] = useState({ name: '', phone: '', collection: '—', consultant: SESSION.user!.name, at: `${dayIso(1)}T11:00` })
+  const checkIn = (ev: FormEvent) => {
     ev.preventDefault()
-    if (!w.name.trim()) return
-    const lead: Lead = {
+    const name = w.name.trim()
+    if (!name) return
+    const known = LEADS.find((l) => l.name.toLowerCase() === name.toLowerCase())
+    const lead: Lead = known ?? {
       ...leadBase(new Date().toISOString()),
       id: `walkin-${Date.now().toString(36)}`,
-      name: w.name.trim(),
+      name,
       metaName: '',
       phone: w.phone.trim() || 'No phone',
       email: '',
@@ -64,14 +66,19 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
       answers: [],
       thread: [],
     }
-    const err = save([
-      { t: 'add', lead },
-      { t: 'visit', id: lead.id, name: lead.name, state: 'arrived', consultant: w.consultant },
-    ])
+    const ops: Op[] = known ? [] : [{ t: 'add', lead }]
+    if (mode === 'now') ops.push({ t: 'visit', id: lead.id, name: lead.name, state: 'arrived', consultant: w.consultant })
+    else ops.push({ t: 'lead', id: lead.id, name: lead.name, patch: { stage: 'Visit scheduled', visitAt: w.at } })
+    const err = save(ops)
     if (err) return setToast(err)
     setW({ ...w, name: '', phone: '', collection: '—' })
-    setToast(`${lead.name} checked in with ${w.consultant}.`)
+    setToast(
+      mode === 'now'
+        ? `${lead.name} checked in with ${w.consultant}.`
+        : `Visit booked for ${lead.name}, ${new Date(w.at).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.`,
+    )
   }
+  const known = LEADS.some((l) => l.name.toLowerCase() === w.name.trim().toLowerCase())
 
   const row = (v: (typeof booked)[number], showDay = false) => {
     const s = v.e.visit ?? {}
@@ -171,7 +178,7 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
             {todays.length ? <ul className="m-0 list-none p-0">{todays.map((v) => row(v))}</ul> : <p className="m-0 text-[13px] text-ink-mute">No visits booked for today.</p>}
           </Card>
           <Card className="flex flex-col">
-            <CardHead title="Next 7 days" aside={`${upcoming.length} booked`} />
+            <CardHead title="Upcoming" aside={`${upcoming.length} booked`} />
             {upcoming.length ? (
               <ul className="m-0 list-none p-0">{upcoming.map((v) => row(v, true))}</ul>
             ) : (
@@ -181,36 +188,65 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
         </div>
 
         <Card className="flex flex-col gap-3">
-          <CardHead title="Walk-in" />
-          <form onSubmit={walkIn} className="flex flex-col gap-3">
+          <CardHead title="Add a visit" />
+          <Segmented
+            label="When"
+            value={mode}
+            onChange={setMode}
+            options={[
+              { id: 'now', label: 'In store now' },
+              { id: 'later', label: 'Book for later' },
+            ]}
+          />
+          <form onSubmit={checkIn} className="flex flex-col gap-3">
             <label className={LABEL}>
               Name
-              <input className={INPUT} required value={w.name} onChange={(e) => setW({ ...w, name: e.target.value })} />
-            </label>
-            <label className={LABEL}>
-              Phone
-              <input className={INPUT} type="tel" value={w.phone} onChange={(e) => setW({ ...w, phone: e.target.value })} />
-            </label>
-            <label className={LABEL}>
-              Looking at
-              <select className={INPUT} value={w.collection} onChange={(e) => setW({ ...w, collection: e.target.value })}>
-                {['—', ...COLLECTIONS].map((c) => (
-                  <option key={c}>{c}</option>
+              <input className={INPUT} required list="visit-leads" value={w.name} onChange={(e) => setW({ ...w, name: e.target.value })} placeholder="Pick a lead or type a new name" />
+              <datalist id="visit-leads">
+                {LEADS.map((l) => (
+                  <option key={l.id} value={l.name}>
+                    {l.phone}
+                  </option>
                 ))}
-              </select>
+              </datalist>
+              {w.name.trim() ? <span className="font-normal">{known ? 'Existing lead' : 'New lead: added to Leads'}</span> : null}
             </label>
-            <label className={LABEL}>
-              Consultant
-              <select className={INPUT} value={w.consultant} onChange={(e) => setW({ ...w, consultant: e.target.value })}>
-                {staff.map((x) => (
-                  <option key={x}>{x}</option>
-                ))}
-              </select>
-            </label>
+            {!known ? (
+              <>
+                <label className={LABEL}>
+                  Phone
+                  <input className={INPUT} type="tel" value={w.phone} onChange={(e) => setW({ ...w, phone: e.target.value })} />
+                </label>
+                <label className={LABEL}>
+                  Looking at
+                  <select className={INPUT} value={w.collection} onChange={(e) => setW({ ...w, collection: e.target.value })}>
+                    {['—', ...COLLECTIONS].map((c) => (
+                      <option key={c}>{c}</option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            ) : null}
+            {mode === 'later' ? (
+              <label className={LABEL}>
+                Visit date and time
+                <input type="datetime-local" className={INPUT} required min={`${today}T00:00`} value={w.at} onChange={(e) => setW({ ...w, at: e.target.value })} />
+                <span className="font-normal">Adds a visit task, and a call to confirm 2 hours before.</span>
+              </label>
+            ) : null}
+            {mode === 'now' || !known ? (
+              <label className={LABEL}>
+                {mode === 'now' ? 'Consultant' : 'Salesperson'}
+                <select className={INPUT} value={w.consultant} onChange={(e) => setW({ ...w, consultant: e.target.value })}>
+                  {staff.map((x) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             <button type="submit" className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-sm font-semibold text-white">
-              Check in walk-in
+              {mode === 'now' ? 'Check in' : 'Book visit'}
             </button>
-            <p className="m-0 text-xs text-ink-mute">Adds them as a lead, already in the store, so the visit and any sale count.</p>
           </form>
         </Card>
       </section>

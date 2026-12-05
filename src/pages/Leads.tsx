@@ -118,15 +118,17 @@ function FilterBar({ bar }: { bar: Bar }) {
       <Select wide label="Ad set" value={f.adset} options={['All', ...AD_SETS]} onChange={set('adset')} />
       <Select wide label="Source" value={f.source} options={['All', ...SOURCES]} onChange={set('source')} />
       <MultiSelect wide label="AI genuineness" value={f.ai} options={AI_LABELS} onChange={set('ai')} />
-      {dirty ? (
-        <button
-          type="button"
-          onClick={reset}
-          className="min-h-10 cursor-pointer justify-self-start border-0 bg-transparent px-1 text-[13px] font-semibold text-plum underline"
-        >
-          Clear filters
-        </button>
-      ) : null}
+      <p className="m-0 flex min-h-10 flex-wrap items-center gap-x-3 text-[13px] text-ink-mute">
+        <span>
+          <strong className="font-semibold text-ink">{bar.rows.length} leads</strong> match
+          {scoreBusy() ? ' · AI checking…' : ''}
+        </span>
+        {dirty ? (
+          <button type="button" onClick={reset} className="cursor-pointer border-0 bg-transparent p-0 text-[13px] font-semibold text-plum underline">
+            Clear filters
+          </button>
+        ) : null}
+      </p>
     </Card>
   )
 }
@@ -414,7 +416,6 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
   const { rows } = bar
   const io = useLeadIO(go, bar)
   const [bulk, setBulk] = useState<'assign' | 'stage' | null>(null)
-  const checking = scoreBusy()
   const [picked, setPicked] = useState<Record<string, true>>({})
   const [page, setPage] = useState(1)
 
@@ -467,48 +468,19 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
 
       <FilterBar bar={bar} />
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="m-0 text-[13px] text-ink-mute">
-          <strong className="font-semibold text-ink">{rows.length} leads</strong> match these filters
-          {checking ? ' · AI is checking new leads…' : ''}
-        </p>
-        <div className="flex flex-wrap items-center gap-2.5">
-          {can('leads.assign') ? (
-            <button
-              type="button"
-              onClick={() => setBulk('assign')}
-              className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft"
-            >
-              Assign & distribute
-            </button>
-          ) : null}
-          {bulk ? (() => {
-            const sel = rows.filter((l) => picked[l.id])
-            const done = (msg: string) => {
-              setBulk(null)
-              setPicked({})
-              io.setToast(msg)
-            }
-            return bulk === 'assign' ? (
-              <AssignDialog leads={sel} onClose={() => setBulk(null)} onDone={done} />
-            ) : (
-              <StageDialog leads={sel} onClose={() => setBulk(null)} onDone={done} />
-            )
-          })() : null}
-          {can('leads.export') ? <button
-            type="button"
-            disabled={rows.length === 0}
-            onClick={() =>
-              pickedHere.length
-                ? io.exportLeads(rows.filter((l) => picked[l.id]), `the ${pickedHere.length} leads you selected`)
-                : io.exportLeads(rows, `the ${rows.length} leads matching your filters`)
-            }
-            className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            {pickedHere.length ? `Export ${pickedHere.length} selected` : `Export these ${rows.length}`}
-          </button> : null}
-        </div>
-      </div>
+      {bulk ? (() => {
+        const sel = rows.filter((l) => picked[l.id])
+        const done = (msg: string) => {
+          setBulk(null)
+          setPicked({})
+          io.setToast(msg)
+        }
+        return bulk === 'assign' ? (
+          <AssignDialog leads={sel} onClose={() => setBulk(null)} onDone={done} />
+        ) : (
+          <StageDialog leads={sel} onClose={() => setBulk(null)} onDone={done} />
+        )
+      })() : null}
 
       <Card className="p-0">
         <div className="overflow-x-auto">
@@ -592,7 +564,7 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
       </Card>
 
       {/* Floating bulk bar: fixed at the bottom so ticking leads never shifts the table. */}
-      {pickedHere.length && (can('leads.assign') || can('leads.stage')) ? (
+      {pickedHere.length && (can('leads.assign') || can('leads.stage') || can('leads.export')) ? (
         <div role="region" aria-label="Bulk actions" className="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-rail px-4 py-2.5 text-white shadow-2xl">
           <span className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold">
             <span className="flex size-6 items-center justify-center rounded-full bg-white text-xs font-bold text-ink">{pickedHere.length}</span>
@@ -606,6 +578,15 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
           {can('leads.stage') ? (
             <button type="button" onClick={() => setBulk('stage')} className="min-h-9 cursor-pointer rounded-lg border border-white/25 bg-white/10 px-3 text-[13px] font-semibold text-white hover:bg-white/20">
               Change stage…
+            </button>
+          ) : null}
+          {can('leads.export') ? (
+            <button
+              type="button"
+              onClick={() => io.exportLeads(rows.filter((l) => picked[l.id]), `the ${pickedHere.length} leads you selected`)}
+              className="min-h-9 cursor-pointer rounded-lg border border-white/25 bg-white/10 px-3 text-[13px] font-semibold text-white hover:bg-white/20"
+            >
+              Export
             </button>
           ) : null}
           <button type="button" onClick={() => setPicked({})} className="min-h-9 cursor-pointer rounded-lg border-0 bg-transparent px-2.5 text-xs text-white/70 hover:text-white">
