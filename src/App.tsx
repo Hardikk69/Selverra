@@ -1,24 +1,30 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { routeOpen, Shell, type Route } from './components/Shell'
 import { SESSION } from './data/auth'
-import { SAVE_ERROR, useCrm } from './data/db'
+import { PREVIEW, SAVE_ERROR, useCrm } from './data/db'
+import { MEMBERS } from './data/store'
 import type { Role } from './data/types'
-import ActivityLog from './pages/ActivityLog'
-import Calendar from './pages/Calendar'
-import CampaignDetail from './pages/CampaignDetail'
-import Campaigns from './pages/Campaigns'
+import BdmDashboard from './pages/BdmDashboard'
 import Dashboard from './pages/Dashboard'
 import LeadDetail from './pages/LeadDetail'
 import { LeadsKanban, LeadsList } from './pages/Leads'
 import ManagerDashboard from './pages/ManagerDashboard'
-import Reports from './pages/Reports'
-import Reengagement from './pages/Reengagement'
 import SalesDashboard from './pages/SalesDashboard'
-import Settings from './pages/Settings'
-import SyncData from './pages/SyncData'
 import Tasks from './pages/Tasks'
-import Teams from './pages/Teams'
-import Visits from './pages/Visits'
+
+// Daily screens load with the app; the rest load the first time they are opened.
+const ActivityLog = lazy(() => import('./pages/ActivityLog'))
+const Calendar = lazy(() => import('./pages/Calendar'))
+const CampaignDetail = lazy(() => import('./pages/CampaignDetail'))
+const Campaigns = lazy(() => import('./pages/Campaigns'))
+const EventDetail = lazy(() => import('./pages/Events').then((m) => ({ default: m.EventDetail })))
+const EventsList = lazy(() => import('./pages/Events').then((m) => ({ default: m.EventsList })))
+const Reports = lazy(() => import('./pages/Reports'))
+const Reengagement = lazy(() => import('./pages/Reengagement'))
+const Settings = lazy(() => import('./pages/Settings'))
+const SyncData = lazy(() => import('./pages/SyncData'))
+const Teams = lazy(() => import('./pages/Teams'))
+const Visits = lazy(() => import('./pages/Visits'))
 
 const ROUTES: Route[] = [
   'dashboard',
@@ -36,6 +42,8 @@ const ROUTES: Route[] = [
   'teams',
   'visits',
   'reports',
+  'events',
+  'event',
 ]
 
 const routeFromHash = (): Route => {
@@ -64,6 +72,10 @@ export default function App() {
   }, [])
 
   const current = routeOpen(role, route) ? route : 'dashboard'
+  // Previewing a role shows one real person's view of it: the first active member with that role.
+  const previewName = { manager: 'Manager', sales: 'Salesperson', bdm: 'BDM', owner: 'Owner' }[role]
+  PREVIEW.role = role === SESSION.user!.role ? '' : role
+  PREVIEW.name = PREVIEW.role ? (MEMBERS.find((m) => m.active && m.role === previewName)?.name ?? '') : ''
 
   const page = () => {
     switch (current) {
@@ -95,7 +107,12 @@ export default function App() {
         return <Visits go={go} />
       case 'reports':
         return <Reports go={go} />
+      case 'events':
+        return <EventsList go={go} />
+      case 'event':
+        return <EventDetail go={go} />
       default:
+        if (role === 'bdm') return <BdmDashboard role={role} setRole={setRole} go={go} />
         if (role === 'sales') return <SalesDashboard role={role} setRole={setRole} go={go} />
         if (role === 'manager') return <ManagerDashboard role={role} setRole={setRole} go={go} />
         return <Dashboard role={role} setRole={setRole} go={go} />
@@ -109,7 +126,7 @@ export default function App() {
           Not saved: {SAVE_ERROR.text}
         </p>
       ) : null}
-      {page()}
+      <Suspense fallback={<p className="m-0 text-sm text-ink-mute">Loading…</p>}>{page()}</Suspense>
     </Shell>
   )
 }

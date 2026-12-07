@@ -1,5 +1,5 @@
 // Settings → People: the owner creates manager and salesperson accounts (email + password),
-// edits them, resets passwords and switches accounts off.
+// edits them, resets passwords and switches accounts off. A manager does the same for salespeople under them.
 import { useEffect, useState, type FormEvent } from 'react'
 import { Modal } from '../components/LeadIO'
 import { Avatar, Card, Pill, Toast } from '../components/ui'
@@ -23,7 +23,7 @@ const LABEL = 'flex flex-col gap-1 text-xs font-medium text-ink-mute'
 const BTN = 'min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft'
 const PRIMARY = 'min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-wait disabled:opacity-60'
 
-const ROLE_PILL = { owner: 'bg-[#F3E8FF] text-[#6B21A8]', manager: 'bg-[#E6F3FA] text-[#0B5A80]', sales: 'bg-[#EDE8E5] text-[#4A4340]' } as const
+const ROLE_PILL = { owner: 'bg-[#F3E8FF] text-[#6B21A8]', manager: 'bg-[#E6F3FA] text-[#0B5A80]', sales: 'bg-[#EDE8E5] text-[#4A4340]', bdm: 'bg-[#FEF3C7] text-[#7A4A06]' } as const
 
 const ago = (iso: string | null) => {
   if (!iso) return 'Never'
@@ -45,7 +45,14 @@ const loginText = (email: string, password: string) =>
   `Your Selverra CRM login\nLink: ${location.origin}\nEmail: ${email}\nTemporary password: ${password}\nYou will choose your own password when you first sign in.`
 
 export default function People() {
-  const isOwner = SESSION.user?.role === 'owner'
+  const me = SESSION.user!
+  const isOwner = me.role === 'owner'
+  const canAdd = isOwner || me.role === 'manager'
+  /**
+   * Accounts this user may change: all for the owner; for a manager, salespeople under them or under no manager.
+   * The server sends a manager the email of exactly those accounts.
+   */
+  const runs = (u: User) => isOwner || (me.role === 'manager' && u.role === 'sales' && !!u.email)
   const [users, setUsers] = useState<User[] | null>(null)
   const [error, setError] = useState('')
   const [q, setQ] = useState('')
@@ -86,7 +93,7 @@ export default function People() {
   const needle = q.trim().toLowerCase()
   const shown = users.filter((u) => !needle || `${u.name} ${u.email ?? ''} ${u.phone ?? ''}`.toLowerCase().includes(needle))
   const count = (r: User['role']) => users.filter((u) => u.role === r && u.active).length
-  const me = SESSION.user!
+  const managerName = (id: string) => (id === me.id ? 'you' : (users.find((x) => x.id === id)?.name ?? 'a removed manager'))
 
   return (
     <>
@@ -113,12 +120,12 @@ export default function People() {
             placeholder="Search name, email or phone"
             className={`${INPUT} max-w-[280px]`}
           />
-          {isOwner ? (
+          {canAdd ? (
             <button type="button" className={PRIMARY} onClick={() => setEditing('new')}>
-              + Add person
+              {isOwner ? '+ Add person' : '+ Add salesperson'}
             </button>
           ) : (
-            <span className="text-xs text-ink-mute">Only the owner can add or change accounts.</span>
+            <span className="text-xs text-ink-mute">Only the owner or a manager can add or change accounts.</span>
           )}
         </div>
 
@@ -129,17 +136,17 @@ export default function People() {
                 <th scope="col" className="px-5 py-2.5 font-medium">Person</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Role</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Status</th>
-                {isOwner ? <th scope="col" className="px-3 py-2.5 font-medium">Campaigns</th> : null}
+                {canAdd ? <th scope="col" className="px-3 py-2.5 font-medium">Campaigns</th> : null}
                 <th scope="col" className="px-3 py-2.5 font-medium">Last sign-in</th>
-                {isOwner ? <th scope="col" className="px-5 py-2.5 text-right font-medium">Actions</th> : null}
+                {canAdd ? <th scope="col" className="px-5 py-2.5 text-right font-medium">Actions</th> : null}
               </tr>
             </thead>
             <tbody>
               {/* The owner's own row: the account from the server's ADMIN_EMAIL secret. */}
-              {!needle || `${me.name} ${me.email}`.toLowerCase().includes(needle) ? (
+              {isOwner && (!needle || `${me.name} ${me.email}`.toLowerCase().includes(needle)) ? (
                 <tr className="border-t border-line-soft">
                   <td className="px-5 py-3">
-                    <Person u={isOwner ? me : { ...me, email: '' }} />
+                    <Person u={me} />
                   </td>
                   <td className="px-3 py-3">
                     <Pill tone={ROLE_PILL.owner}>Owner</Pill>
@@ -147,15 +154,15 @@ export default function People() {
                   <td className="px-3 py-3">
                     <Pill tone="bg-[#E7F5EC] text-[#1E6B3A]">Active</Pill>
                   </td>
-                  {isOwner ? <td className="px-3 py-3 text-ink-soft">All</td> : null}
+                  <td className="px-3 py-3 text-ink-soft">All</td>
                   <td className="px-3 py-3 text-ink-soft">—</td>
-                  {isOwner ? <td className="px-5 py-3 text-right text-xs text-ink-mute">Set on the server</td> : null}
+                  <td className="px-5 py-3 text-right text-xs text-ink-mute">Set on the server</td>
                 </tr>
               ) : null}
               {users.length === 0 ? (
                 <tr>
-                  <td colSpan={isOwner ? 6 : 4} className="px-5 py-8 text-center text-ink-mute">
-                    No managers or salespeople yet. {isOwner ? 'Add the first one with “Add person”.' : ''}
+                  <td colSpan={canAdd ? 6 : 4} className="px-5 py-8 text-center text-ink-mute">
+                    No managers or salespeople yet. {canAdd ? 'Add the first one with the button above.' : ''}
                   </td>
                 </tr>
               ) : null}
@@ -166,6 +173,7 @@ export default function People() {
                   </td>
                   <td className="px-3 py-3">
                     <Pill tone={ROLE_PILL[u.role]}>{roleName(u.role)}</Pill>
+                    {u.managerId ? <span className="mt-1 block text-[11px] text-ink-mute">Manager: {managerName(u.managerId)}</span> : null}
                   </td>
                   <td className="px-3 py-3">
                     <span className="flex flex-wrap items-center gap-1.5">
@@ -175,9 +183,10 @@ export default function People() {
                       {u.active && u.mustChange ? <Pill tone="bg-[#FEF3C7] text-[#92400E]">Not signed in yet</Pill> : null}
                     </span>
                   </td>
-                  {isOwner ? <td className="px-3 py-3 text-ink-soft">{campaignsLine(u.campaigns)}</td> : null}
+                  {canAdd ? <td className="px-3 py-3 text-ink-soft">{runs(u) ? campaignsLine(u.campaigns) : '—'}</td> : null}
                   <td className="px-3 py-3 text-ink-soft">{ago(u.lastLogin)}</td>
-                  {isOwner ? (
+                  {canAdd && !runs(u) ? <td className="px-5 py-3" /> : null}
+                  {runs(u) ? (
                     <td className="px-5 py-3">
                       <span className="flex justify-end gap-1.5">
                         <button type="button" className={`${BTN} min-h-8 px-2.5 text-xs`} onClick={() => setEditing(u)}>
@@ -207,6 +216,7 @@ export default function People() {
       {editing ? (
         <PersonDialog
           user={editing === 'new' ? null : editing}
+          managers={isOwner ? users.filter((u) => u.role === 'manager') : null}
           onClose={() => setEditing(null)}
           onSaved={(email, password, msg) => {
             setEditing(null)
@@ -240,17 +250,20 @@ function Person({ u }: { u: Pick<User, 'name' | 'email' | 'phone'> }) {
 /** Add or edit one account. A password set here is shown once afterwards, to send to the person. */
 function PersonDialog({
   user,
+  managers,
   onClose,
   onSaved,
 }: {
   user: User | null
+  /** The owner's pick of managers for "Reports to"; null for a manager, who adds salespeople under themselves. */
+  managers: User[] | null
   onClose: () => void
   onSaved: (email: string, password: string, message: string) => void
 }) {
   const [v, setV] = useState<UserInput>(() =>
     user
-      ? { name: user.name, email: user.email, phone: user.phone, role: user.role, campaigns: user.campaigns ?? [], password: '', active: user.active, mustChange: user.mustChange }
-      : { name: '', email: '', phone: '', role: 'sales', campaigns: [], password: strongPassword(), active: true, mustChange: true },
+      ? { name: user.name, email: user.email, phone: user.phone, role: user.role, campaigns: user.campaigns ?? [], managerId: user.managerId ?? '', password: '', active: user.active, mustChange: user.mustChange }
+      : { name: '', email: '', phone: '', role: 'sales', campaigns: [], managerId: '', password: strongPassword(), active: true, mustChange: true },
   )
   const [show, setShow] = useState(!user)
   const [error, setError] = useState('')
@@ -279,25 +292,43 @@ function PersonDialog({
   }
 
   return (
-    <Modal title={user ? `Edit ${user.name}` : 'Add a person'} onClose={onClose}>
+    <Modal title={user ? `Edit ${user.name}` : managers ? 'Add a person' : 'Add a salesperson'} onClose={onClose}>
       <form onSubmit={submit} className="flex flex-col gap-4">
-        <div role="radiogroup" aria-label="Role" className="grid grid-cols-2 gap-2">
-          {(
-            [
-              ['manager', 'Manager', 'Runs the sales team, assigns leads and tasks'],
-              ['sales', 'Salesperson', 'Works their own leads, calls and visits'],
-            ] as const
-          ).map(([id, label, hint]) => (
-            <label
-              key={id}
-              className={`flex cursor-pointer flex-col gap-0.5 rounded-xl border p-3 ${v.role === id ? 'border-plum bg-[#FBF7F8] shadow-[0_0_0_1px_var(--color-plum)]' : 'border-line'}`}
-            >
-              <input type="radio" name="role" checked={v.role === id} onChange={() => set('role', id)} className="sr-only" />
-              <span className="text-[13px] font-semibold text-ink">{label}</span>
-              <span className="text-xs text-ink-mute">{hint}</span>
-            </label>
-          ))}
-        </div>
+        {managers ? (
+          <div role="radiogroup" aria-label="Role" className="grid grid-cols-3 gap-2">
+            {(
+              [
+                ['manager', 'Manager', 'Runs the sales team, assigns leads and tasks'],
+                ['sales', 'Salesperson', 'Works their own leads, calls and visits'],
+                ['bdm', 'BDM', 'HNI and Ultra HNI leads, plus events'],
+              ] as const
+            ).map(([id, label, hint]) => (
+              <label
+                key={id}
+                className={`flex cursor-pointer flex-col gap-0.5 rounded-xl border p-3 ${v.role === id ? 'border-plum bg-[#FBF7F8] shadow-[0_0_0_1px_var(--color-plum)]' : 'border-line'}`}
+              >
+                <input type="radio" name="role" checked={v.role === id} onChange={() => set('role', id)} className="sr-only" />
+                <span className="text-[13px] font-semibold text-ink">{label}</span>
+                <span className="text-xs text-ink-mute">{hint}</span>
+              </label>
+            ))}
+          </div>
+        ) : null}
+
+        {managers && v.role === 'sales' ? (
+          <label className={LABEL}>
+            Manager
+            <select value={v.managerId} onChange={(e) => set('managerId', e.target.value)} className={INPUT}>
+              <option value="">No manager (the owner runs them)</option>
+              {managers.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+            <span className="text-[11px] font-normal">That manager tracks this salesperson's leads and tasks, and can edit their account. Managers see only their own salespeople.</span>
+          </label>
+        ) : null}
 
         <div className="grid gap-3 sm:grid-cols-2">
           <label className={LABEL}>
@@ -393,7 +424,10 @@ function PersonDialog({
                 ))}
             </span>
           )}
-          <span className="text-[11px] text-ink-mute">They see only these campaigns and the leads that came from them. None ticked: no leads.</span>
+          <span className="text-[11px] text-ink-mute">
+            They see only these campaigns and the leads that came from them. None ticked: no leads.
+            {managers ? '' : ' You can give only campaigns you can see yourself.'}
+          </span>
         </fieldset>
 
         <div className="flex flex-col gap-2 border-t border-line-soft pt-3 text-[13px] text-ink">
@@ -416,7 +450,7 @@ function PersonDialog({
             Cancel
           </button>
           <button type="submit" disabled={busy} className={PRIMARY}>
-            {busy ? 'Saving…' : user ? 'Save changes' : `Create ${v.role === 'manager' ? 'manager' : 'salesperson'}`}
+            {busy ? 'Saving…' : user ? 'Save changes' : `Create ${v.role === 'manager' ? 'manager' : v.role === 'bdm' ? 'BDM' : 'salesperson'}`}
           </button>
         </div>
       </form>

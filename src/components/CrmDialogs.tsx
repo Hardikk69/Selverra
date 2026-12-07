@@ -1,9 +1,9 @@
 // Dialogs that save CRM edits: a stage move that needs a detail (purchase, visit time, follow-up
 // date), bulk assign and bulk stage change.
 import { useState, type FormEvent } from 'react'
-import { DOC, OUTCOMES, save, type Op } from '../data/db'
+import { DOC, OUTCOMES, purchasesOf, save, type Op } from '../data/db'
 import { SESSION } from '../data/auth'
-import { LEADS, SALESPEOPLE, dayIso } from '../data/store'
+import { LEADS, SALESPEOPLE, dayIso, waLink } from '../data/store'
 import { COLLECTIONS, SOURCES, STAGES, type Lead, type Stage, type TaskType } from '../data/types'
 import { Modal } from './LeadIO'
 import { Segmented } from './ui'
@@ -44,9 +44,24 @@ function Buttons({ busy, label, onClose }: { busy?: boolean; label: string; onCl
  */
 export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?: Stage; onClose: () => void; onDone: (msg: string) => void }) {
   const one = leads.length === 1
+  const lead = leads[0]
+  const seen = (DOC.events ?? []) as { id: string; name: string }[]
+  // A salesperson is not sent the events list, but may still put a sale down to the event this lead came through.
+  const events = lead?.event && !seen.some((x) => x.id === lead.event) ? [...seen, { id: lead.event, name: 'The event they came through' }] : seen
+  // Bought before (whatever the stage is now, e.g. moved on to Future contact): this one is a repeat purchase.
+  const prior = one ? purchasesOf(DOC.leads[lead.id]) : []
+  const alreadyPurchased = prior.length > 0
+  // 'Original lead source' would say "Event guest" with no event: for those leads 'Event' says it properly.
+  const ownSource = !!lead && lead.source !== 'Event guest'
   const [stage, setStage] = useState<Stage>(to ?? 'Messaged')
   const [err, setErr] = useState('')
   const [p, setP] = useState({ items: '', weight: '', amount: '', bill: '' })
+  const [pSource, setPSource] = useState<string>(() =>
+    alreadyPurchased ? 'Repeat / Direct' : lead?.event ? 'Event' : 'Original lead source',
+  )
+  const [pEventId, setPEventId] = useState<string>(() => (alreadyPurchased ? '' : lead?.event ?? ''))
+  const [pRefBy, setPRefBy] = useState<string>(() => (alreadyPurchased ? '' : lead?.refBy ?? ''))
+  const last = prior.at(-1)
   const [visitAt, setVisitAt] = useState(`${dayIso(1)}T11:00`)
   const [followDate, setFollowDate] = useState(dayIso(7))
   const [outcome, setOutcome] = useState('')
@@ -55,16 +70,42 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const patch: Extract<Op, { t: 'lead' }>['patch'] = { stage }
-    if (stage === 'Purchased') patch.purchase = { items: p.items, weight: p.weight, amount: Number(p.amount.replace(/[^\d.]/g, '')), bill: p.bill }
+    if (stage === 'Purchased') {
+      const eventId = pSource === 'Event' || pSource === 'Reference' ? pEventId : ''
+      patch.purchase = {
+        items: p.items,
+        weight: p.weight,
+        amount: Number(p.amount.replace(/[^\d.]/g, '')),
+        bill: p.bill,
+        source: pSource === 'Original lead source' ? lead.source : pSource,
+        ...(eventId ? { eventId } : {}),
+        ...(pSource === 'Reference' && pRefBy.trim() ? { refBy: pRefBy.trim() } : {}),
+      }
+    }
     if (stage === 'Visit scheduled') patch.visitAt = visitAt
     if (stage === 'Future contact') patch.followDate = followDate
     if (ASKS_OUTCOME.includes(stage) && outcome.trim()) patch.outcome = outcome.trim()
-    const error = save(leads.filter((l) => l.stage !== stage || stage === 'Visit scheduled').map((l): Op => ({ t: 'lead', id: l.id, name: l.name, patch })))
+    const error = save(
+      leads
+        .filter((l) => l.stage !== stage || stage === 'Visit scheduled' || stage === 'Purchased')
+        .map((l): Op => ({ t: 'lead', id: l.id, name: l.name, patch })),
+    )
     if (error) return setErr(error)
-    onDone(one ? `${leads[0].name} moved to ${stage}.` : `${leads.length} leads moved to ${stage}.`)
+    onDone(
+      stage === 'Purchased' && alreadyPurchased
+        ? `Added repeat purchase for ${lead.name}.`
+        : one
+          ? `${lead.name} moved to ${stage}.`
+          : `${leads.length} leads moved to ${stage}.`,
+    )
   }
 
-  const title = to ? `${leads[0].name}: ${to}` : `Change stage of ${leads.length} lead${one ? '' : 's'}`
+  const title =
+    stage === 'Purchased' && alreadyPurchased
+      ? `${lead.name}: Add repeat purchase`
+      : to
+        ? `${lead.name}: ${to}`
+        : `Change stage of ${leads.length} lead${one ? '' : 's'}`
   return (
     <Modal title={title} onClose={onClose}>
       <form onSubmit={submit} className="flex flex-col gap-4">
@@ -97,6 +138,40 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
               Bill number
               <input className={INPUT} value={p.bill} onChange={(e) => setP({ ...p, bill: e.target.value })} placeholder="SV-2026-0142" />
             </label>
+            <label className={`${LABEL} col-span-2`}>
+              Purchase source
+              <select className={INPUT} value={pSource} onChange={(e) => setPSource(e.target.value)}>
+                {ownSource ? <option value="Original lead source">Where the lead came from ({lead?.source})</option> : null}
+                <option value="Repeat / Direct">Repeat customer, came back on their own</option>
+                <option value="Walk-in">Walk-in</option>
+                <option value="Event">Event</option>
+                <option value="Reference">Reference</option>
+              </select>
+              {last ? (
+                <span className="font-normal">
+                  Bought {prior.length === 1 ? 'once' : `${prior.length} times`} before, last on{' '}
+                  {last.at ? new Date(last.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : 'an earlier date'}
+                  {last.source ? ` (${last.source})` : ''}. Credit for this sale goes only where you pick here.
+                </span>
+              ) : null}
+            </label>
+            {pSource === 'Event' || (pSource === 'Reference' && events.length > 0) ? (
+              <label className={`${LABEL} col-span-2`}>
+                {pSource === 'Event' ? 'Which event?' : 'Event (optional)'}
+                <select className={INPUT} value={pEventId} onChange={(e) => setPEventId(e.target.value)} required={pSource === 'Event'}>
+                  <option value="">None</option>
+                  {events.map((ev) => (
+                    <option key={ev.id} value={ev.id}>{ev.name}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
+            {pSource === 'Reference' ? (
+              <label className={`${LABEL} col-span-2`}>
+                Referred by
+                <input className={INPUT} value={pRefBy} onChange={(e) => setPRefBy(e.target.value)} placeholder="Name of who sent them" />
+              </label>
+            ) : null}
           </div>
         ) : null}
         {stage === 'Visit scheduled' ? (
@@ -452,9 +527,14 @@ export function CallDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () 
     <Modal title={`Log a call with ${lead.name}`} onClose={onClose}>
       <form onSubmit={submit} className="flex flex-col gap-4">
         {lead.phone !== 'No phone' && !lead.phone.includes('•') ? (
-          <a href={`tel:${lead.phone.replace(/[^\d+]/g, '')}`} className="w-fit text-sm font-semibold text-plum">
-            Call {lead.phone}
-          </a>
+          <span className="flex gap-4">
+            <a href={`tel:${lead.phone.replace(/[^\d+]/g, '')}`} className="w-fit text-sm font-semibold text-plum">
+              Call {lead.phone}
+            </a>
+            <a href={waLink(lead.phone)} target="_blank" rel="noreferrer" className="w-fit text-sm font-semibold text-plum">
+              WhatsApp
+            </a>
+          </span>
         ) : null}
         <fieldset className="m-0 grid grid-cols-2 gap-2 border-0 p-0 sm:grid-cols-3">
           <legend className="mb-1 text-xs font-medium text-ink-mute">What happened</legend>

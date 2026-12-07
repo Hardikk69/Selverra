@@ -5,8 +5,8 @@ import { StageDialog } from '../components/CrmDialogs'
 import type { Route } from '../components/Shell'
 import { Card, CardHead, PageHead, Pill, Segmented, Toast } from '../components/ui'
 import { SESSION } from '../data/auth'
-import { DOC, save, useCrm, type Op } from '../data/db'
-import { LEADS, MEMBERS, OPEN_LEAD, SALESPEOPLE, dayIso, leadBase } from '../data/store'
+import { can, DOC, save, useCrm, type Op } from '../data/db'
+import { LEADS, MEMBERS, OPEN_LEAD, SALESPEOPLE, dayIso, leadBase, phoneKey, waLink } from '../data/store'
 import { COLLECTIONS, type Lead } from '../data/types'
 
 const BTN = 'min-h-8 cursor-pointer whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink disabled:opacity-50'
@@ -43,14 +43,20 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
     go('lead')
   }
 
-  // Walk-in now, or a visit booked for later. A name picked from the list reuses that lead; any other name adds one.
+  // Walk-in now, or a visit booked for later. Same phone = same person; with no phone, a name only one lead has.
+  const findLead = (name: string, phone: string) => {
+    const p = phoneKey(phone)
+    if (p.length === 10) return LEADS.find((l) => phoneKey(l.phone) === p)
+    const same = LEADS.filter((l) => l.name.toLowerCase() === name.trim().toLowerCase())
+    return same.length === 1 ? same[0] : undefined
+  }
   const [mode, setMode] = useState<'now' | 'later'>('now')
   const [w, setW] = useState({ name: '', phone: '', collection: '—', consultant: SESSION.user!.name, at: `${dayIso(1)}T11:00` })
   const checkIn = (ev: FormEvent) => {
     ev.preventDefault()
     const name = w.name.trim()
     if (!name) return
-    const known = LEADS.find((l) => l.name.toLowerCase() === name.toLowerCase())
+    const known = findLead(name, w.phone)
     const lead: Lead = known ?? {
       ...leadBase(new Date().toISOString()),
       id: `walkin-${Date.now().toString(36)}`,
@@ -68,7 +74,11 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
     }
     const ops: Op[] = known ? [] : [{ t: 'add', lead }]
     if (mode === 'now') ops.push({ t: 'visit', id: lead.id, name: lead.name, state: 'arrived', consultant: w.consultant })
-    else ops.push({ t: 'lead', id: lead.id, name: lead.name, patch: { stage: 'Visit scheduled', visitAt: w.at } })
+    else {
+      // An unassigned lead goes to the salesperson picked for the visit.
+      const rep = known && known.rep === 'Unassigned' && can('leads.assign') === true ? { rep: w.consultant } : {}
+      ops.push({ t: 'lead', id: lead.id, name: lead.name, patch: { ...rep, stage: 'Visit scheduled', visitAt: w.at } })
+    }
     const err = save(ops)
     if (err) return setToast(err)
     setW({ ...w, name: '', phone: '', collection: '—' })
@@ -78,7 +88,8 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
         : `Visit booked for ${lead.name}, ${new Date(w.at).toLocaleString('en-IN', { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}.`,
     )
   }
-  const known = LEADS.some((l) => l.name.toLowerCase() === w.name.trim().toLowerCase())
+  const match = w.name.trim() ? findLead(w.name, w.phone) : undefined
+  const known = !!match
 
   const row = (v: (typeof booked)[number], showDay = false) => {
     const s = v.e.visit ?? {}
@@ -107,9 +118,22 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
         )}
         <span className="flex flex-wrap items-center gap-1.5">
           {!s.arrived && !s.noShow && !s.confirmed ? (
-            <button type="button" className={BTN} onClick={() => act(v.l, 'confirmed', `${v.l.name} confirmed.`)}>
-              Confirmed
-            </button>
+            <>
+              <a
+                className={`${BTN} no-underline`}
+                href={waLink(
+                  v.l.phone,
+                  `Hi ${v.l.name.split(/\s+/)[0]}, this is Selverra confirming your visit on ${new Date(v.at).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })} at ${timeOf(v.at)}. Please reply YES to confirm.`,
+                )}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Ask on WhatsApp
+              </a>
+              <button type="button" className={BTN} onClick={() => act(v.l, 'confirmed', `${v.l.name} confirmed.`)}>
+                Confirmed
+              </button>
+            </>
           ) : null}
           {!showDay && !s.arrived ? (
             <>
@@ -209,14 +233,16 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
                   </option>
                 ))}
               </datalist>
-              {w.name.trim() ? <span className="font-normal">{known ? 'Existing lead' : 'New lead: added to Leads'}</span> : null}
+              {w.name.trim() ? (
+                <span className="font-normal">{match ? `Existing lead: ${match.name} · ${match.phone}` : 'New lead: added to Leads'}</span>
+              ) : null}
+            </label>
+            <label className={LABEL}>
+              Phone
+              <input className={INPUT} type="tel" value={w.phone} onChange={(e) => setW({ ...w, phone: e.target.value })} />
             </label>
             {!known ? (
               <>
-                <label className={LABEL}>
-                  Phone
-                  <input className={INPUT} type="tel" value={w.phone} onChange={(e) => setW({ ...w, phone: e.target.value })} />
-                </label>
                 <label className={LABEL}>
                   Looking at
                   <select className={INPUT} value={w.collection} onChange={(e) => setW({ ...w, collection: e.target.value })}>
@@ -234,7 +260,7 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
                 <span className="font-normal">Adds a visit task, and a call to confirm 2 hours before.</span>
               </label>
             ) : null}
-            {mode === 'now' || !known ? (
+            {mode === 'now' || !known || (match?.rep === 'Unassigned' && can('leads.assign') === true) ? (
               <label className={LABEL}>
                 {mode === 'now' ? 'Consultant' : 'Salesperson'}
                 <select className={INPUT} value={w.consultant} onChange={(e) => setW({ ...w, consultant: e.target.value })}>

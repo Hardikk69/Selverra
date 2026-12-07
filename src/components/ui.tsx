@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react'
 import { ShieldCheck, TriangleAlert } from 'lucide-react'
 import type { Score } from '../data/score'
+import { dayIso, type Period } from '../data/store'
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (
@@ -151,6 +152,23 @@ export function Select({
   )
 }
 
+/** A date box that lines up with Select in a filter row, for the start and end of a custom range. */
+export function DayInput({ label, value, onChange, min, max }: { label: string; value: string; onChange: (v: string) => void; min?: string; max?: string }) {
+  return (
+    <label className="flex w-full min-w-0 flex-col gap-1 text-xs font-medium text-ink-mute">
+      {label}
+      <input
+        type="date"
+        value={value}
+        min={min || undefined}
+        max={max || undefined}
+        onChange={(e) => onChange(e.target.value)}
+        className="min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
+      />
+    </label>
+  )
+}
+
 /**
  * A filter that looks like Select but takes several values: a dropdown of checkboxes.
  * value is the ticked options joined by commas; '' means none ticked, shown as "All".
@@ -288,14 +306,15 @@ export function PageHead({
         <h1 className="m-0 text-[26px] font-bold tracking-[-0.01em]">{title}</h1>
         {sub ? <p className="mt-1.5 mb-0 text-sm text-ink-mute">{sub}</p> : null}
       </div>
-      {children ? <div className="flex flex-wrap items-center gap-2.5">{children}</div> : null}
+      {/* Bottom-aligned: a labelled select (label above its box) lines up with buttons beside it. */}
+      {children ? <div className="flex flex-wrap items-end gap-2.5">{children}</div> : null}
     </header>
   )
 }
 
-export type Period = 'today' | 'week' | 'month' | 'all'
+export type { Period }
 
-/** Today / This week / This month / All time chip group, shared by all three dashboards. */
+/** Today / This week / This month / All time / Custom chip group, shared by the dashboards and reports. Custom shows a start and end date. */
 export function PeriodChips({
   value,
   onChange,
@@ -303,33 +322,39 @@ export function PeriodChips({
   value: Period
   onChange: (p: Period) => void
 }) {
+  const custom = value.includes('~')
+  const [from, to] = custom ? value.split('~') : ['', '']
+  const chip = (on: boolean) =>
+    `min-h-10 cursor-pointer rounded-[9px] border-0 px-4 text-[13px] ${
+      on ? 'bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]' : 'bg-transparent font-medium text-ink-soft'
+    }`
+  const day = 'min-h-8 rounded-[8px] border border-[#DCD5D1] bg-surface px-2 text-[13px] text-ink'
   return (
-    <div role="group" aria-label="Time period" className="flex gap-1 rounded-xl bg-chip p-1">
-      {(
-        [
-          ['today', 'Today'],
-          ['week', 'This week'],
-          ['month', 'This month'],
-          ['all', 'All time'],
-        ] as [Period, string][]
-      ).map(([id, label]) => {
-        const on = id === value
-        return (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={on}
-            onClick={() => onChange(id)}
-            className={`min-h-10 cursor-pointer rounded-[9px] border-0 px-4 text-[13px] ${
-              on
-                ? 'bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]'
-                : 'bg-transparent font-medium text-ink-soft'
-            }`}
-          >
+    <div className="flex flex-wrap items-center gap-2">
+      <div role="group" aria-label="Time period" className="flex gap-1 rounded-xl bg-chip p-1">
+        {(
+          [
+            ['today', 'Today'],
+            ['week', 'This week'],
+            ['month', 'This month'],
+            ['all', 'All time'],
+          ] as [Period, string][]
+        ).map(([id, label]) => (
+          <button key={id} type="button" aria-pressed={id === value} onClick={() => onChange(id)} className={chip(id === value)}>
             {label}
           </button>
-        )
-      })}
+        ))}
+        <button type="button" aria-pressed={custom} onClick={() => custom || onChange(`${dayIso(-6)}~${dayIso()}`)} className={chip(custom)}>
+          Custom
+        </button>
+      </div>
+      {custom ? (
+        <span className="flex items-center gap-1.5 text-xs text-ink-mute">
+          <input type="date" aria-label="Start date" value={from} max={to || undefined} onChange={(e) => onChange(`${e.target.value}~${to}`)} className={day} />
+          to
+          <input type="date" aria-label="End date" value={to} min={from || undefined} onChange={(e) => onChange(`${from}~${e.target.value}`)} className={day} />
+        </span>
+      ) : null}
     </div>
   )
 }

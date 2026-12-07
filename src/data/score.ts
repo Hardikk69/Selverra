@@ -2,7 +2,7 @@
 // The server (/api/score, see server/score.ts) asks OpenAI and keeps the results; this file loads and requests them.
 import { useSyncExternalStore } from 'react'
 import { PARTS, type Label, type Score, type ScoreInput } from '../../server/score'
-import { LEADS, SCORES, phoneKey } from './store'
+import { LEADS, SCORES, isEventImport, phoneKey } from './store'
 import type { Lead } from './types'
 
 export type { Label, Score }
@@ -56,6 +56,9 @@ const input = (l: Lead, phoneCounts: Map<string, number>): ScoreInput => {
 
 /** Scores these leads; the server skips any already scored and unchanged. Returns a line for a toast. */
 export async function checkLeads(leads: Lead[]): Promise<string> {
+  // Event guests imported from Excel are never sent to the AI.
+  leads = leads.filter((l) => !isEventImport(l))
+  if (!leads.length) return 'Nothing new to check.'
   const phoneCounts = new Map<string, number>()
   for (const x of LEADS) {
     const k = phoneKey(x.phone)

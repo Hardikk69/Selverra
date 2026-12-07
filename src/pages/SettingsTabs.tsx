@@ -1,8 +1,9 @@
 import { useState, type ReactNode } from 'react'
 import { Avatar, Card, Pill, Toast } from '../components/ui'
 import { DOC, save as saveDoc, useCrm } from '../data/db'
-import { LEADS, SALESPEOPLE, SYNC, TEAMS, dayIso } from '../data/store'
-import { COLLECTIONS, STAGES, avatar, STAGE_COLOR, type Stage } from '../data/types'
+import { getAllCollections, getCollectionSettings, getTeams, saveCollections, savePipeline } from '../data/crm'
+import { LEADS, SALESPEOPLE, SYNC, dayIso } from '../data/store'
+import { STAGES, avatar, STAGE_COLOR, type Stage } from '../data/types'
 
 const SELECT =
   'min-h-10 rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
@@ -66,7 +67,7 @@ function Row({ label, hint, children }: { label: string; hint: string; children:
 /* ------------------------------------------------------------------ */
 
 type StageKind = 'Working' | 'Won' | 'Closed' | 'Parked'
-type StageRow = { id: string; name: string; color: string; kind: StageKind; followUp: string; leads: number }
+type StageRow = { id: Stage; color: string; leads: number }
 
 const KIND_PILL: Record<StageKind, string> = {
   Working: 'bg-[#E6F3FA] text-[#0B5A80]',
@@ -86,11 +87,10 @@ const FOLLOW_UP: Partial<Record<Stage, string>> = {
   'Visit scheduled': 'Day before visit',
   'Future contact': 'On the chosen date',
 }
-const FOLLOW_OPTIONS = ['No task', 'Within 15 minutes', 'Within 1 hour', 'Next day', 'After 2 days', 'After 3 days', 'After 1 week', 'Day before visit', 'On the chosen date']
 
 export function PipelineStages() {
-  const [rows, setRows] = useState<StageRow[]>(
-    STAGES.map((s) => ({ id: s, name: s, color: STAGE_COLOR[s], kind: KIND_OF(s), followUp: FOLLOW_UP[s] ?? 'No task', leads: LEADS.filter((l) => l.stage === s).length })),
+  const [rows, setRows] = useState<StageRow[]>(() =>
+    STAGES.map((s) => ({ id: s, color: STAGE_COLOR[s], leads: LEADS.filter((l) => l.stage === s).length })),
   )
   const set = (id: string, patch: Partial<StageRow>) => setRows((all) => all.map((r) => (r.id === id ? { ...r, ...patch } : r)))
   const move = (i: number, d: number) =>
@@ -106,7 +106,7 @@ export function PipelineStages() {
         <div className="px-5 py-4">
           <h2 className="m-0 text-base font-semibold">Pipeline stages</h2>
           <p className="mt-0.5 mb-0 text-[13px] text-ink-mute">
-            Columns on the Leads board, in this order. Each stage can create a follow-up task for the salesperson on its own.
+            Columns on the Leads board, in this order, and their colours. Names are fixed because the automatic tasks (Tasks → Automatic rules) work off them.
           </p>
         </div>
         <div className="overflow-x-auto">
@@ -118,7 +118,6 @@ export function PipelineStages() {
                 <th scope="col" className="px-3 py-2.5 font-medium">Counts as</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Automatic follow-up task</th>
                 <th scope="col" className="px-3 py-2.5 text-right font-medium">Leads now</th>
-                <th scope="col" className="px-5 py-2.5"><span className="sr-only">Remove</span></th>
               </tr>
             </thead>
             <tbody>
@@ -126,38 +125,21 @@ export function PipelineStages() {
                 <tr key={r.id} className="border-t border-line-soft">
                   <td className="px-5 py-2.5">
                     <span className="flex gap-1">
-                      <button type="button" aria-label={`Move ${r.name} up`} disabled={i === 0} onClick={() => move(i, -1)} className={ICON_BTN}>↑</button>
-                      <button type="button" aria-label={`Move ${r.name} down`} disabled={i === rows.length - 1} onClick={() => move(i, 1)} className={ICON_BTN}>↓</button>
+                      <button type="button" aria-label={`Move ${r.id} up`} disabled={i === 0} onClick={() => move(i, -1)} className={ICON_BTN}>↑</button>
+                      <button type="button" aria-label={`Move ${r.id} down`} disabled={i === rows.length - 1} onClick={() => move(i, 1)} className={ICON_BTN}>↓</button>
                     </span>
                   </td>
                   <td className="px-3 py-2.5">
                     <span className="flex items-center gap-2">
-                      <input type="color" aria-label={`${r.name} colour`} value={r.color} onChange={(e) => set(r.id, { color: e.target.value })} className="h-7 w-7 shrink-0 cursor-pointer rounded border-0 bg-transparent p-0" />
-                      <input aria-label="Stage name" value={r.name} onChange={(e) => set(r.id, { name: e.target.value })} className={`${SELECT} w-full min-w-[150px] font-medium`} />
+                      <input type="color" aria-label={`${r.id} colour`} value={r.color} onChange={(e) => set(r.id, { color: e.target.value })} className="h-7 w-7 shrink-0 cursor-pointer rounded border-0 bg-transparent p-0" />
+                      <span className="font-medium">{r.id}</span>
                     </span>
                   </td>
                   <td className="px-3 py-2.5">
-                    <select aria-label={`${r.name} counts as`} value={r.kind} onChange={(e) => set(r.id, { kind: e.target.value as StageKind })} className={`${SELECT} w-[120px]`}>
-                      {(Object.keys(KIND_PILL) as StageKind[]).map((k) => <option key={k}>{k}</option>)}
-                    </select>
+                    <Pill tone={KIND_PILL[KIND_OF(r.id)]}>{KIND_OF(r.id)}</Pill>
                   </td>
-                  <td className="px-3 py-2.5">
-                    <select aria-label={`${r.name} follow-up`} value={r.followUp} onChange={(e) => set(r.id, { followUp: e.target.value })} className={`${SELECT} w-[190px]`}>
-                      {FOLLOW_OPTIONS.map((o) => <option key={o}>{o}</option>)}
-                    </select>
-                  </td>
+                  <td className="px-3 py-2.5 text-ink-soft">{FOLLOW_UP[r.id] ?? 'No task'}</td>
                   <td className="px-3 py-2.5 text-right font-semibold tabular-nums">{r.leads}</td>
-                  <td className="px-5 py-2.5 text-right">
-                    <button
-                      type="button"
-                      disabled={r.leads > 0}
-                      title={r.leads > 0 ? 'Move its leads to another stage first' : undefined}
-                      onClick={() => setRows((all) => all.filter((x) => x.id !== r.id))}
-                      className="text-[13px] font-medium text-bad disabled:cursor-not-allowed disabled:text-ink-mute disabled:opacity-50"
-                    >
-                      Remove
-                    </button>
-                  </td>
                 </tr>
               ))}
             </tbody>
@@ -172,16 +154,14 @@ export function PipelineStages() {
               </span>
             ))}
           </div>
-          <button
-            type="button"
-            onClick={() => setRows((all) => [...all, { id: `new-${all.length}`, name: 'New stage', color: '#8A817C', kind: 'Working', followUp: 'No task', leads: 0 }])}
-            className={BTN_LIGHT}
-          >
-            + Add stage
-          </button>
         </div>
       </Card>
-      <SaveBar text="Renaming a stage keeps every lead in it. Removing needs the stage to be empty." label="Save stages" done="Pipeline stages saved. The Leads board now uses the new order." />
+      <SaveBar
+        text="Saved for everyone. Leads stay in their stages."
+        label="Save stages"
+        done="Pipeline stages saved. The Leads board now uses the new order."
+        onSave={() => savePipeline(rows.map((r) => r.id), Object.fromEntries(rows.map((r) => [r.id, r.color])))}
+      />
     </div>
   )
 }
@@ -196,7 +176,7 @@ const METHODS = [
 ] as const
 type Method = (typeof METHODS)[number]['id']
 
-const teamOf = (rep: string) => TEAMS.find((t) => t.members.includes(rep))?.name ?? '—'
+const teamOf = (rep: string) => getTeams().find((t) => t.members.includes(rep))?.name ?? '—'
 const CAPS: [number, string][] = [[5, '5'], [10, '10'], [15, '15'], [20, '20'], [30, '30'], [0, 'No limit']]
 const MINUTES: [number, string][] = [[30, '30 minutes'], [60, '1 hour'], [120, '2 hours'], [240, '4 hours'], [0, 'Never']]
 const ALERT: [number, string][] = [[15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']]
@@ -339,17 +319,14 @@ export function LeadAssignment() {
 /* Collections                                                         */
 /* ------------------------------------------------------------------ */
 
-const ownerTeam = (c: string) => TEAMS.find((t) => t.collections.includes(c))?.name ?? ''
 const formsFor = (c: string) => SYNC.forms.filter((f) => f.name.toLowerCase().includes(c.toLowerCase()))
 
 export function Collections() {
+  const teams = getTeams().filter((t) => t.id !== 'owners' && t.id !== 'agency')
   const [rows, setRows] = useState(() =>
-    COLLECTIONS.map((name) => ({
-      name,
-      team: ownerTeam(name),
-      words: name.toLowerCase(),
-      on: true,
-      leads: LEADS.filter((l) => l.collection === name).length,
+    (getCollectionSettings() ?? getAllCollections().map((name) => ({ name, team: '', words: name.toLowerCase(), on: true }))).map((c) => ({
+      ...c,
+      leads: LEADS.filter((l) => l.collection === c.name).length,
     })),
   )
   const [adding, setAdding] = useState('')
@@ -360,7 +337,7 @@ export function Collections() {
     <div className="flex flex-col gap-4">
       {noTeam ? (
         <p className="m-0 rounded-xl border border-[#F5D9A8] bg-[#FEF6E7] px-5 py-3 text-[13px] text-[#7A4A06]">
-          {noTeam} collections have no team. Their leads land as Unassigned and wait for a manager.
+          {noTeam} collections have no team set.
         </p>
       ) : null}
       <Card className="p-0">
@@ -391,7 +368,7 @@ export function Collections() {
                     <td className="px-3 py-2.5">
                       <select aria-label={`${r.name} team`} value={r.team} onChange={(e) => set(r.name, { team: e.target.value })} className={`${SELECT} w-[190px] ${r.team ? '' : 'text-[#9A2A1C]'}`}>
                         <option value="">No team · Unassigned</option>
-                        {TEAMS.map((t) => <option key={t.name}>{t.name}</option>)}
+                        {teams.map((t) => <option key={t.id}>{t.name}</option>)}
                       </select>
                     </td>
                     <td className="px-3 py-2.5">
@@ -436,7 +413,12 @@ export function Collections() {
           <p className="m-0 max-w-[300px] text-xs text-ink-mute">Hiding a collection keeps its leads. It only stops it showing in filters and new-lead forms.</p>
         </form>
       </Card>
-      <SaveBar text="Changing a team only affects new leads. Existing leads keep their salesperson." label="Save collections" done="Collections saved." />
+      <SaveBar
+        text="Saved for everyone. Match words apply to Meta leads that have no collection yet."
+        label="Save collections"
+        done="Collections saved."
+        onSave={() => saveCollections(rows.map(({ leads: _l, ...c }) => c))}
+      />
     </div>
   )
 }

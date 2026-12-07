@@ -7,9 +7,9 @@ import { PARTS, SCORES, checkLeads, scoreBusy, useScores } from '../data/score'
 import { getActivity, useCrmStore } from '../data/crm'
 import { CallDialog, moveLead, StageDialog, TaskDialog } from '../components/CrmDialogs'
 import { Modal } from '../components/LeadIO'
-import { can, DOC, samePerson, save, useCrm } from '../data/db'
-import { CopilotCard, EstimatesOrdersCard, LtvOccasionsCard, WishlistCard } from '../components/LeadModules'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS } from '../data/store'
+import { can, CATEGORIES, DOC, purchasesOf, samePerson, save, useCrm } from '../data/db'
+import { CopilotCard, EstimatesOrdersCard, LtvOccasionsCard, ServicesCard, WishlistCard } from '../components/LeadModules'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, waLink } from '../data/store'
 import { COLLECTIONS, STAGE_COLOR, TEMP_PILL, type Lead, type Stage } from '../data/types'
 
 /** The stages a lead walks through in order. The rest are outcomes, shown apart. */
@@ -26,6 +26,11 @@ const PATH: Stage[] = [
 const OUTCOMES: Stage[] = ['No reply', 'Not interested', 'Future contact']
 
 const SALES = ['Unassigned', ...SALESPEOPLE]
+/** An event as a dropdown choice: name and date, so two events with one name stay apart. */
+const eventLabel = (id?: string) => {
+  const x = DOC.events.find((e) => e.id === id)
+  return x ? `${x.name} · ${x.date}` : 'No event'
+}
 
 /** A row of the contact card. A missing value reads as a prompt, not as data. */
 function Row({
@@ -164,7 +169,9 @@ function LeadView({ L, go }: Props & { L: Lead }) {
     ...(e.log ?? []).map((x, i) => ({ id: `log${i}`, at: x.at, summary: x.text, actor: x.who, detail: '' })),
   ].sort((x, y) => y.at.localeCompare(x.at))
   const autoChecking = scoreBusy()
-  const ai = SCORES[L.id]
+  // Event guests imported from Excel get no AI genuineness and no AI replies.
+  const noAi = isEventImport(L)
+  const ai = noAi ? undefined : SCORES[L.id]
   const aiCheck = async () => {
     setChecking(true)
     setToast(await checkLeads([L]).catch((e: Error) => `AI check failed: ${e.message}`))
@@ -173,7 +180,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
 
   const reached = PATH.indexOf(stage)
   /** Save, and say what went wrong if it was refused. */
-  const edit = (patch: { rep?: string; status?: string; collection?: string }, ok: string) =>
+  const edit = (patch: { rep?: string; status?: string; collection?: string; category?: string; event?: string; refBy?: string }, ok: string) =>
     setToast(save([{ t: 'lead', id: L.id, name: L.name, patch }]) ?? ok)
 
   const addNote = () => {
@@ -348,6 +355,11 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                 <div>
                   <span className="block text-xs text-ink-mute">Phone &amp; email</span>
                   <span className="font-semibold text-ink">{L.phone}</span>
+                  {L.phone !== 'No phone' && !L.phone.includes('•') ? (
+                    <a href={waLink(L.phone)} target="_blank" rel="noreferrer" className="ml-2 text-xs font-semibold text-plum">
+                      WhatsApp
+                    </a>
+                  ) : null}
                   {L.email ? <span className="block truncate text-xs text-ink-soft">{L.email}</span> : null}
                 </div>
                 <div>
@@ -401,7 +413,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                 </Card>
               ) : null}
 
-              <CopilotCard lead={L} onApplyCollection={(col) => edit({ collection: col }, `Collection set to ${col}.`)} onToast={setToast} />
+              {noAi ? null : <CopilotCard lead={L} onApplyCollection={(col) => edit({ collection: col }, `Collection set to ${col}.`)} onToast={setToast} />}
             </>
           ) : null}
 
@@ -548,6 +560,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
             <>
               <WishlistCard lead={L} onToast={setToast} />
               <EstimatesOrdersCard lead={L} onToast={setToast} />
+              <ServicesCard lead={L} onToast={setToast} />
               <LtvOccasionsCard lead={L} onToast={setToast} />
             </>
           ) : null}
@@ -579,7 +592,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
           <Card className="flex flex-col gap-3">
             <CardHead title="Owner & status" />
             {can('leads.assign') ? (
-              <Select label="Salesperson" value={L.rep} options={SALES} onChange={(v) => edit({ rep: v }, `Assigned to ${v}.`)} wide />
+              <Select label="Salesperson" value={L.rep} options={[...new Set([...SALES, L.rep])]} onChange={(v) => edit({ rep: v }, `Assigned to ${v}.`)} wide />
             ) : (
               <p className="m-0 text-[13px] text-ink-soft">Salesperson: <strong className="text-ink">{L.rep}</strong></p>
             )}
@@ -587,23 +600,101 @@ function LeadView({ L, go }: Props & { L: Lead }) {
               <>
                 <Select label="Status" value={L.status} options={['Hot', 'Warm', 'Cold']} onChange={(v) => edit({ status: v }, `Marked ${v}.`)} wide />
                 <Select label="Collection" value={L.collection} options={COLLECTIONS} onChange={(v) => edit({ collection: v }, `Collection set to ${v}.`)} wide />
+                <Select
+                  label="Category"
+                  value={L.category || 'Regular'}
+                  options={[...CATEGORIES]}
+                  onChange={(v) => edit({ category: v === 'Regular' ? '' : v }, `Marked ${v}.`)}
+                  wide
+                />
+                {DOC.events.length ? (
+                  <Select
+                    label="Came through event"
+                    value={eventLabel(L.event)}
+                    options={['No event', ...DOC.events.map((x) => eventLabel(x.id))]}
+                    onChange={(v) => {
+                      const id = DOC.events.find((x) => eventLabel(x.id) === v)?.id ?? ''
+                      edit({ event: id }, id ? `Linked to ${v}.` : 'Removed from the event.')
+                    }}
+                    wide
+                  />
+                ) : null}
+                <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
+                  Referred by
+                  <input
+                    key={L.id}
+                    defaultValue={L.refBy ?? ''}
+                    placeholder="Who sent them, if anyone"
+                    onBlur={(ev) => {
+                      const v = ev.target.value.trim()
+                      if (v !== (L.refBy ?? '')) edit({ refBy: v }, v ? `Referred by ${v}.` : 'Referrer removed.')
+                    }}
+                    className="min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-3 text-[13px] text-ink placeholder:text-ink-mute"
+                  />
+                </label>
               </>
+            ) : L.category || L.refBy ? (
+              <p className="m-0 text-[13px] text-ink-soft">
+                {L.category ? <>Category: <strong className="text-ink">{L.category}</strong> </> : null}
+                {L.refBy ? <>· Referred by <strong className="text-ink">{L.refBy}</strong></> : null}
+              </p>
             ) : null}
           </Card>
 
-          {e.purchase ? (
-            <Card className="flex flex-col gap-1.5">
-              <CardHead title="Purchase" aside={e.purchase.bill ? `Bill ${e.purchase.bill}` : undefined} />
-              <p className="m-0 text-xl font-bold text-[#15803D]">₹{e.purchase.amount.toLocaleString('en-IN')}</p>
-              <p className="m-0 text-[13px] text-ink">
-                {e.purchase.items}
-                {e.purchase.weight ? ` · ${e.purchase.weight}` : ''}
-              </p>
-              {e.purchase.at ? (
-                <span className="text-xs text-ink-mute">{new Date(e.purchase.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</span>
-              ) : null}
-            </Card>
-          ) : null}
+          {(() => {
+            const ps = purchasesOf(e)
+            if (!ps.length) return null
+            const total = ps.reduce((n, x) => n + x.amount, 0)
+            const events = DOC.events as { id: string; name: string }[]
+            return (
+              <Card className="flex flex-col gap-2.5">
+                <CardHead
+                  title={ps.length > 1 ? `Purchases (${ps.length})` : 'Purchase'}
+                  aside={
+                    can('leads.purchase') ? (
+                      <button
+                        type="button"
+                        onClick={() => setDialog('Purchased')}
+                        className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-plum underline"
+                      >
+                        + Add purchase
+                      </button>
+                    ) : undefined
+                  }
+                />
+                {ps.length > 1 ? (
+                  <p className="m-0 text-xl font-bold text-[#15803D]">
+                    ₹{total.toLocaleString('en-IN')} <span className="text-xs font-normal text-ink-mute">total</span>
+                  </p>
+                ) : null}
+                <div className="flex flex-col gap-2">
+                  {ps.map((p, i) => ({ p, n: i })).reverse().map(({ p, n }) => {
+                    const evName = p.eventId ? (events.find((x) => x.id === p.eventId)?.name ?? 'Event') : undefined
+                    const srcLabel = evName ? `Event: ${evName}` : p.refBy ? `Ref: ${p.refBy}` : p.source || L.source
+                    return (
+                      <div key={n} className="flex flex-col gap-0.5 rounded-[10px] bg-well p-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-sm font-bold text-[#15803D]">₹{p.amount.toLocaleString('en-IN')}</span>
+                          <span className="flex flex-wrap justify-end gap-1">
+                            <Pill tone="bg-surface text-ink-soft">{n ? 'Repeat' : 'First'}</Pill>
+                            {srcLabel ? <Pill tone="bg-surface text-plum">{srcLabel}</Pill> : null}
+                          </span>
+                        </div>
+                        <span className="text-[13px] text-ink">
+                          {p.items}
+                          {p.weight ? ` · ${p.weight}` : ''}
+                        </span>
+                        <span className="text-[11px] text-ink-mute">
+                          {p.at ? new Date(p.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}
+                          {p.bill ? `${p.at ? ' · ' : ''}Bill ${p.bill}` : ''}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              </Card>
+            )
+          })()}
 
           {e.visitAt ? (
             <Card className="flex flex-col gap-1.5">
@@ -699,6 +790,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
             ))}
           </Card>
 
+          {noAi ? null : (
           <Card className="flex flex-col gap-2">
             <CardHead title="AI genuineness" aside={ai ? `${ai.score} / 100` : undefined} />
             {ai ? (
@@ -746,6 +838,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
               </button>
             )}
           </Card>
+          )}
         </div>
       </section>
 

@@ -7,6 +7,7 @@ import {
   LEADS,
   NO_FILTERS,
   SALESPEOPLE,
+  managers,
   leadBase,
   leadRow,
   matchesFilters,
@@ -18,6 +19,7 @@ import { COLLECTIONS, SOURCES, STAGES, type Lead } from '../data/types'
 import { download, readSheet, type Rows } from '../lib/sheet'
 import { AI_LABELS } from '../data/score'
 import { MultiSelect, Select } from './ui'
+import { SESSION } from '../data/auth'
 
 const PRIMARY =
   'min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50'
@@ -125,6 +127,9 @@ export function ExportDialog({
           <Select label="Source" value={f.source} options={['All', ...SOURCES]} wide onChange={set('source')} />
           <Select label="Stage" value={f.stage} options={['All', ...STAGES]} wide onChange={set('stage')} />
           <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} wide onChange={set('status')} />
+          {SESSION.user!.role === 'owner' && managers().length ? (
+            <Select label="Manager" value={f.manager} options={['All', ...managers()]} wide onChange={set('manager')} />
+          ) : null}
           <Select label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} wide onChange={set('rep')} />
           <MultiSelect label="AI genuineness" value={f.ai} options={AI_LABELS} wide onChange={set('ai')} />
         </div>
@@ -171,7 +176,7 @@ const FIELDS = ['Full name', 'Phone', 'Email', 'Instagram / Meta name', 'Collect
 type Field = (typeof FIELDS)[number]
 
 /** The CRM field a column heading most likely means. */
-function guess(h: string): Field {
+export function guess(h: string): Field {
   const s = h.toLowerCase()
   if (/meta|insta|handle|user ?name/.test(s)) return 'Instagram / Meta name'
   if (/name/.test(s)) return 'Full name'

@@ -28,7 +28,11 @@ export function get(path: string, token: string, params: Record<string, string> 
 function flush() {
   const jobs = waiting
   waiting = []
-  for (let i = 0; i < jobs.length; i += 50) void send(jobs.slice(i, i + 50))
+  // A batch that throws fails its own requests, so a pull never waits forever on them.
+  for (let i = 0; i < jobs.length; i += 50) {
+    const batch = jobs.slice(i, i + 50)
+    void send(batch).catch((e: Error) => batch.forEach((j) => j.reject(e)))
+  }
 }
 
 async function send(jobs: Job[]) {
@@ -42,7 +46,8 @@ async function send(jobs: Job[]) {
   let res: Response | undefined
   for (let attempt = 0; !res; attempt++) {
     try {
-      res = await fetch(GRAPH, { method: 'POST', body })
+      // A stalled connection counts as dropped after a minute, so it is retried instead of hanging the pull.
+      res = await fetch(GRAPH, { method: 'POST', body, signal: AbortSignal.timeout(60e3) })
     } catch (e) {
       if (attempt >= 2) return jobs.forEach((j) => j.reject(e as Error))
       await new Promise((r) => setTimeout(r, 1000 * (attempt + 1)))
@@ -68,7 +73,7 @@ const settle = (j: Job, b: Row) => (b?.error ? j.reject(new Error(`${where(j.url
 
 async function alone(j: Job) {
   try {
-    settle(j, await (await fetch(j.url)).json())
+    settle(j, await (await fetch(j.url, { signal: AbortSignal.timeout(60e3) })).json())
   } catch (e) {
     j.reject(e as Error)
   }

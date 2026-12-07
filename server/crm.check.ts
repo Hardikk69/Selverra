@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types server/crm.check.ts
 import assert from 'node:assert/strict'
 import type { MetaData } from './meta.ts'
-import { applyOps, autoAssign, fillDoc, freshDoc, maskPhone, scopeCrm, viewDoc } from './crm.ts'
+import { applyOps, autoAssign, fillDoc, freshDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, sheetTabs, viewDoc } from './crm.ts'
 
 const owner = { name: 'Rushabh', role: 'owner' }
 const priya = { name: 'Priya', role: 'sales' }
@@ -60,7 +60,7 @@ const m = {
     { id: 'c', created_time: '2026-12-05T05:02:00Z', field_data: [] },
     { id: 'e', created_time: '2026-12-05T05:03:00Z', field_data: [] },
   ],
-  social: [],
+  social: [], ads: [], adsets: [], campaigns: [],
 } as unknown as MetaData
 const staff = [
   { name: 'Priya', role: 'sales', active: true },
@@ -88,6 +88,29 @@ autoAssign(s, m, staff, new Date(now.getTime() + 2.5 * 60e3))
 autoAssign(s, m, staff, new Date(now.getTime() + 2.5 * 60e3))
 assert.deepEqual(s.tasks.map((x) => [x.id, x.rep]), [['unassigned-a', 'Mona'], ['unassigned-b', 'Mona'], ['unassigned-c', 'Mona']])
 
+// By campaign, in manual mode too: leads go to the salespeople who have the campaign, shared out;
+// a lead from no campaign waits, and the manager's "Assign X" task is closed once X has someone.
+const mc = {
+  leads: [
+    { id: 'p1', adset_id: 's1', created_time: '2026-12-05T05:00:00Z', field_data: [] },
+    { id: 'p2', campaign_name: 'Diwali', created_time: '2026-12-05T05:01:00Z', field_data: [] },
+    { id: 'p3', created_time: '2026-12-05T05:02:00Z', field_data: [] },
+  ],
+  social: [], ads: [], adsets: [{ id: 's1', campaign_id: 'c1' }], campaigns: [{ id: 'c1', name: 'Diwali' }],
+} as unknown as MetaData
+const cs = freshDoc(new Date('2026-12-01T00:00:00Z'))
+cs.added.push({ id: 'h2', name: 'Walk-in', campaign: 'Diwali', created: '2026-12-05T05:03:00Z' })
+cs.tasks.push({ id: 'unassigned-p1', leadId: 'p1', title: 'Assign', rep: 'Mona', done: false })
+const withC = [{ ...staff[0], campaigns: ['c1'] }, { ...staff[1], campaigns: ['c1'] }, staff[2], staff[3]]
+assert.equal(autoAssign(cs, mc, withC, now), true)
+assert.deepEqual(['p1', 'p2', 'p3', 'h2'].map((id) => cs.leads[id]?.rep), ['Priya', 'Amit', undefined, 'Priya'])
+assert.equal(cs.tasks.find((x) => x.id === 'unassigned-p1')?.done, true)
+assert.match(cs.leads.p1.log!.at(-1)!.text, /their campaign/)
+const noRule = freshDoc(new Date('2026-12-01T00:00:00Z'))
+noRule.settings.auto.byCampaign = false
+autoAssign(noRule, mc, withC, now)
+assert.equal(noRule.leads.p1?.rep, undefined)
+
 // A salesperson on "Only their own" sees only their leads and tasks; phones masked when switched off.
 const v = freshDoc()
 applyOps(v, [{ t: 'lead', id: 'a', patch: { rep: 'Priya' } }, { t: 'lead', id: 'b', patch: { rep: 'Amit' } }], owner, now)
@@ -101,6 +124,11 @@ const scoped = scopeCrm(pull, priya, v)
 assert.deepEqual(scoped.leads.map((l) => l.id), ['a'])
 assert.equal(scoped.leads[0].field_data[0].values[0], '+91982•••••45')
 assert.equal(maskPhone('No phone'), 'No phone')
+// Shared module settings reach a salesperson; per-lead records only for their own leads, and their save keeps others'.
+v.modules = { rates: { '22K Yellow Gold': 7800 }, services: [{ leadId: 'a', id: 's1' }, { leadId: 'b', id: 's2' }] }
+assert.deepEqual(viewDoc(v, priya).modules, { rates: { '22K Yellow Gold': 7800 }, services: [{ leadId: 'a', id: 's1' }], catalogue: undefined, batches: undefined, estimates: [], orders: [], activity: [], profiles: {} })
+applyOps(v, [{ t: 'modules', v: { rates: { '22K Yellow Gold': 1 }, services: [] } }], priya, now)
+assert.deepEqual([v.modules.rates, v.modules.services], [{ '22K Yellow Gold': 7800 }, [{ leadId: 'b', id: 's2' }]])
 
 // Contact details typed by hand: saved, cleared when empty, masked phones refused, hidden from no-phone teams.
 const k = freshDoc()
@@ -117,4 +145,114 @@ assert.equal(applyOps(o, [{ t: 'lead', id: 'L3', name: 'Ria', patch: { stage: 'C
 assert.deepEqual(o.leads.L3.log!.map((x) => [x.kind, x.text]).at(-1), ['call', 'Call 1: Wants rose gold'])
 assert.ok(o.leads.L3.contactedAt)
 
+// BDM: own leads plus every HNI / Ultra HNI lead; events visible to owner and BDM, to a manager only when shared.
+const bdm = { name: 'Kiran', role: 'bdm' }
+const mona = { name: 'Mona', role: 'manager' }
+const h = freshDoc()
+applyOps(h, [
+  { t: 'lead', id: 'a', patch: { rep: 'Priya', category: 'HNI' } },
+  { t: 'lead', id: 'b', patch: { rep: 'Amit' } },
+  { t: 'lead', id: 'c', patch: { rep: 'Kiran' } },
+], owner, now)
+assert.deepEqual(Object.keys(viewDoc(h, bdm).leads).sort(), ['a', 'c'])
+assert.deepEqual(scopeCrm({ ...m, leads: ['a', 'b', 'c'].map((id) => ({ id, field_data: [] })) } as unknown as MetaData, bdm, h).leads.map((l) => l.id), ['a', 'c'])
+assert.equal(applyOps(h, [{ t: 'note', id: 'a', text: 'Called' }], bdm, now), null, 'a BDM works HNI leads')
+assert.match(applyOps(h, [{ t: 'note', id: 'b', text: 'x' }], bdm, now)!, /own leads/)
+assert.match(applyOps(h, [{ t: 'lead', id: 'c', patch: { category: 'VIP' } }], bdm, now)!, /Ultra HNI/)
+assert.match(applyOps(h, [{ t: 'event', event: { id: 'e1', name: 'Diwali preview', date: '2026-12-20' } }], priya, now)!, /events/)
+assert.equal(applyOps(h, [{ t: 'event', event: { id: 'e1', name: 'Diwali preview', date: '2026-12-20', sharedWith: ['Mona'], expenses: [{ label: 'Food', on: true, amount: '25000' }] } }], bdm, now), null)
+assert.equal(h.events[0].expenses[0].amount, 25000)
+assert.equal(applyOps(h, [{ t: 'lead', id: 'b', patch: { event: 'e1' } }], bdm, now), null, 'tagging a guest needs events rights, not the lead')
+assert.match(applyOps(h, [{ t: 'event', event: { id: 'e1', name: 'X', date: '2026-12-20' } }], mona, now)!, /events/)
+assert.equal(viewDoc(h, mona).events.length, 1)
+assert.equal(viewDoc(h, { name: 'Raj', role: 'manager' }).events.length, 0)
+assert.equal(viewDoc(h, priya).events.length, 0)
+applyOps(h, [{ t: 'unevent', id: 'e1' }], bdm, now)
+assert.equal(h.leads.b.event, undefined)
+
+// A salesperson marking an HNI puts a review task on the BDM desk; the salesperson's own follow-ups stay theirs.
+const q = freshDoc()
+applyOps(q, [{ t: 'lead', id: 'a', patch: { rep: 'Priya' } }], owner, now)
+assert.equal(applyOps(q, [{ t: 'lead', id: 'a', name: 'Neha', patch: { category: 'Ultra HNI' } }], priya, now), null)
+assert.deepEqual(q.tasks.map((x) => [x.rep, x.title]), [['BDM', 'Review Ultra HNI lead: Neha']])
+applyOps(q, [{ t: 'lead', id: 'a', patch: { category: 'HNI' } }], priya, now)
+assert.equal(q.tasks.length, 1, 'HNI to HNI is no new escalation')
+applyOps(q, [{ t: 'call', id: 'a', name: 'Neha', outcome: 'No answer' }], bdm, now)
+const follow = q.tasks.find((x) => x.auto === 'noAnswer')!
+assert.equal(follow.rep, 'Priya', 'the follow-up stays with the lead owner')
+assert.deepEqual(viewDoc(q, bdm).tasks.map((x) => x.auto), ['hni'], "a BDM does not get the salesperson's tasks")
+assert.deepEqual(viewDoc(q, priya).tasks.map((x) => x.auto), ['noAnswer'])
+assert.match(applyOps(q, [{ t: 'task', task: { ...follow, done: true } }], bdm, now)!, /own tasks/)
+assert.equal(applyOps(q, [{ t: 'task', task: { ...follow, done: true } }], priya, now), null)
+assert.match(applyOps(q, [{ t: 'task', task: { ...follow, rep: 'Amit' } }], priya, now)!, /others/)
+applyOps(q, [{ t: 'lead', id: 'a', patch: { rep: 'Amit' } }], bdm, now)
+assert.equal(q.tasks.find((x) => x.auto === 'hni')!.rep, 'BDM', 'reassigning the lead leaves the BDM desk task')
+
+// Repeat purchases preserve earlier purchases and keep per-purchase source/event attribution.
+assert.equal(applyOps(h, [{ t: 'event', event: { id: 'e2', name: 'Bridal Preview', date: '2026-12-22' } }], bdm, now), null)
+assert.equal(applyOps(h, [{ t: 'lead', id: 'a', patch: { stage: 'Purchased', event: 'e2', purchase: { items: 'Choker', weight: '40g', amount: 200000, bill: 'B1', source: 'Event', eventId: 'e2' } } }], bdm, now), null)
+assert.equal(applyOps(h, [{ t: 'lead', id: 'a', patch: { stage: 'Purchased', purchase: { items: 'Ring', weight: '6g', amount: 150000, bill: 'B2', source: 'Walk-in' } } }], bdm, now), null)
+assert.equal(h.leads.a.purchases!.length, 2)
+assert.equal(h.leads.a.purchases![0].eventId, 'e2')
+assert.equal(h.leads.a.purchases![1].source, 'Walk-in')
+assert.equal(h.leads.a.purchases![1].eventId, undefined)
+
+
+// What each purchase earned for: the ad that brought the lead, or the event / walk-in / repeat visit it was put down to.
+assert.equal(fromLeadSource({ items: 'x', weight: '', amount: 1, bill: '' }, 'Instagram DM'), true, 'old purchases count for the lead source')
+assert.equal(fromLeadSource({ items: 'x', weight: '', amount: 1, bill: '', source: 'Instagram DM' }, 'Instagram DM'), true)
+assert.equal(fromLeadSource(h.leads.a.purchases![0], 'Instagram DM'), false, "an event sale is not the ad's")
+assert.equal(fromLeadSource(h.leads.a.purchases![1], 'Instagram DM'), false, "a later walk-in is not the ad's")
+
+// A salesperson sees no events, yet can record a sale on a lead tagged to one: their copy of the doc has no events list.
+const g = freshDoc()
+applyOps(g, [{ t: 'event', event: { id: 'e3', name: 'Haldi preview', date: '2026-12-01' } }], owner, now)
+applyOps(g, [{ t: 'lead', id: 'p1', patch: { rep: 'Priya', event: 'e3' } }], owner, now)
+const mineView = viewDoc(g, priya)
+assert.equal(mineView.events.length, 0)
+const sale = { items: 'Bangles', weight: '20g', amount: 90000, bill: 'B9', source: 'Event', eventId: 'e3' }
+assert.equal(applyOps(mineView, [{ t: 'lead', id: 'p1', patch: { stage: 'Purchased', purchase: sale } }], priya, now), null)
+assert.equal(applyOps(g, [{ t: 'lead', id: 'p1', patch: { stage: 'Purchased', purchase: sale } }], priya, now), null)
+assert.match(applyOps(g, [{ t: 'lead', id: 'p1', patch: { purchase: { ...sale, eventId: 'gone' } } }], priya, now)!, /no longer exists/)
+
+// Nightly Sheet backup: built on the server, sent once a night from 10 pm, logged in the history.
+const n = freshDoc()
+n.settings.sheet = { ...n.settings.sheet, auto: true, url: 'https://script.google.com/macros/s/abc/exec', last: '' }
+applyOps(n, [{ t: 'add', lead: { id: 'w1', name: 'Kavya', phone: '9876543210', campaign: 'Walk-in', source: 'Walk-in', created: '2026-12-05T06:00:00Z' } }], owner, now)
+applyOps(n, [{ t: 'lead', id: 'w1', patch: { stage: 'Purchased', purchase: { items: 'Ring', weight: '4g', amount: 30000, bill: 'B1' } } }], owner, now)
+const nt = sheetTabs(n)
+assert.deepEqual(nt.Leads[1].slice(0, 2), ['Kavya', '9876543210'])
+assert.deepEqual(nt.Purchases[1].slice(0, 1).concat(nt.Purchases[1][6]), ['Kavya', 30000])
+const kv = new Map<string, string>([['crm', JSON.stringify(n)]])
+const store = { get: async (k: string) => (kv.has(k) ? JSON.parse(kv.get(k)!) : null), put: async (k: string, v: string) => void kv.set(k, v) }
+let sent = 0
+globalThis.fetch = (async () => (sent++, new Response('{"ok":true}'))) as typeof fetch
+await nightlySheet(store, null, new Date('2026-12-05T15:00:00Z')) // 20:30 IST: too early
+assert.equal(sent, 0)
+await nightlySheet(store, null, new Date('2026-12-05T16:40:00Z')) // 22:10 IST
+await nightlySheet(store, null, new Date('2026-12-05T16:50:00Z')) // same night: once only
+assert.equal(sent, 1)
+assert.equal(JSON.parse(kv.get('crm')!).history[0].by, 'Nightly backup')
+
 console.log('crm.check: ok')
+
+// A manager with a team ('Their team', the default) sees their salespeople's, their own and unassigned leads and tasks only;
+// saving modules keeps the entries of leads they cannot see.
+{
+  const t = freshDoc(now)
+  t.leads = { A: { rep: 'Priya' }, B: { rep: 'Amit' }, C: {} }
+  t.tasks = [
+    { id: 't1', rep: 'Priya', title: 'Call', done: false },
+    { id: 't2', rep: 'Amit', title: 'Call', done: false },
+  ]
+  t.modules = { orders: [{ id: 'o1', leadId: 'B' }] }
+  const mgr = { name: 'Kiran', role: 'manager', team: ['Priya'] }
+  const seen = viewDoc(t, mgr)
+  assert.deepEqual(Object.keys(seen.leads).sort(), ['A', 'C'])
+  assert.deepEqual(seen.tasks.map((x: { id: string }) => x.id), ['t1'])
+  assert.equal(applyOps(t, [{ t: 'modules', v: { orders: [{ id: 'o2', leadId: 'A' }] } }], mgr, now), null)
+  assert.deepEqual(t.modules.orders.map((x: { id: string }) => x.id).sort(), ['o1', 'o2'])
+  // Without a team list (old session) a manager still sees everyone.
+  assert.equal(Object.keys(viewDoc(t, { name: 'Kiran', role: 'manager' }).leads).length, 3)
+}
+console.log('manager team scope ok')

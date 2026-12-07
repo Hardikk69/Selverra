@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Card, PageHead, Pill, Select, Toast } from '../components/ui'
+import { Card, DayInput, PageHead, Pill, Select, Toast } from '../components/ui'
 import { IconSync } from '../components/icons'
 import { ImportLeads } from '../components/LeadIO'
 import { EXPORT_COLUMNS, LEADS, SALESPEOPLE, inPeriod, leadRow, leadValues, type Period } from '../data/store'
@@ -65,6 +65,8 @@ export default function SyncData() {
     status: 'All',
     rep: 'Everyone',
     collection: 'All collections',
+    from: '',
+    to: '',
   })
   const [format, setFormat] = useState<'Excel (.xlsx)' | 'CSV'>('Excel (.xlsx)')
 
@@ -75,7 +77,7 @@ export default function SyncData() {
     () =>
       LEADS.filter(
       (l) =>
-        inPeriod(l, DATE[f.date] ?? 'all') &&
+        inPeriod(l, f.date === 'Custom range' ? `${f.from}~${f.to}` : (DATE[f.date] ?? 'all')) &&
         (f.campaign === 'All campaigns' || l.campaign === f.campaign) &&
         (f.adset === 'All ad sets' || l.adset === f.adset) &&
         (f.source === 'All sources' || l.source === f.source) &&
@@ -179,7 +181,7 @@ export default function SyncData() {
             <input type="checkbox" checked={sheet.auto} onChange={(e) => setSheet({ auto: e.target.checked })} className="mt-0.5 h-4 w-4 cursor-pointer accent-plum" />
             <span>
               <span className="block text-[13px] font-semibold text-ink">Automatic backup, every hour</span>
-              <span className="block text-xs text-ink-mute">Runs while you have the CRM open in a browser.</span>
+              <span className="block text-xs text-ink-mute">Runs while you have the CRM open in a browser, and every night at 10 pm even with nobody signed in.</span>
             </span>
           </label>
 
@@ -222,7 +224,13 @@ export default function SyncData() {
           <div className="grid gap-3 [grid-template-columns:repeat(auto-fit,minmax(150px,1fr))]">
             <Select label="Campaign" value={f.campaign} options={['All campaigns', ...CAMPAIGN_NAMES]} wide onChange={set('campaign')} />
             <Select label="Ad set" value={f.adset} options={['All ad sets', ...AD_SETS]} wide onChange={set('adset')} />
-            <Select label="Date" value={f.date} options={['This month', 'Today', 'This week', 'Everything']} wide onChange={set('date')} />
+            <Select label="Date" value={f.date} options={['This month', 'Today', 'This week', 'Everything', 'Custom range']} wide onChange={set('date')} />
+            {f.date === 'Custom range' ? (
+              <>
+                <DayInput label="From" value={f.from} max={f.to} onChange={set('from')} />
+                <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
+              </>
+            ) : null}
             <Select label="Source" value={f.source} options={['All sources', ...SOURCES]} wide onChange={set('source')} />
             <Select label="Stage" value={f.stage} options={['All stages', ...STAGES]} wide onChange={set('stage')} />
             <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} wide onChange={set('status')} />

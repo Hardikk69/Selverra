@@ -4,8 +4,8 @@ import { Card, CardHead, PageHead, Pill, Select, Toast } from '../components/ui'
 import { getBatches, scheduleReengageBatch, useCrmStore } from '../data/crm'
 import { useCrm } from '../data/db'
 import { AI_LABELS, SCORES, useScores } from '../data/score'
-import { LEADS, dayIso } from '../data/store'
-import { COLLECTIONS, STAGES, TEMP_PILL } from '../data/types'
+import { LEADS, dayIso, waLink } from '../data/store'
+import { COLLECTIONS, STAGES, TEMP_PILL, type Lead } from '../data/types'
 
 const TEMPLATES = [
   {
@@ -71,7 +71,7 @@ export default function Reengagement() {
 
   const launch = () => {
     if (matching.length === 0) return
-    const targetIds = matching.slice(0, 100).map((l) => l.id)
+    const targetIds = matching.map((l) => l.id)
     const batch = scheduleReengageBatch(
       batchName.trim() || activeTpl.occasion,
       activeTpl.occasion,
@@ -82,12 +82,12 @@ export default function Reengagement() {
     setToast(`Scheduled ${batch.count} follow-up tasks for ${date}.`)
   }
 
+  const personal = (l: Lead) =>
+    message.replace('{name}', l.name.split(/\s+/)[0] || 'there').replace('{collection}', l.collection === '—' ? 'signature' : l.collection)
   const copyBroadcast = () => {
-    const lines = matching
-      .slice(0, 100)
-      .map((l) => `${l.name} (${l.phone}): ${message.replace('{name}', l.name.split(/\s+/)[0] || 'there').replace('{collection}', l.collection === '—' ? 'signature' : l.collection)}`)
+    const lines = matching.map((l) => `${l.name} (${l.phone}): ${personal(l)}`)
     navigator.clipboard.writeText(lines.join('\n\n')).then(
-      () => setToast(`Copied personalised messages for ${Math.min(matching.length, 100)} leads.`),
+      () => setToast(`Copied personalised messages for ${matching.length} leads.`),
       () => setToast('Could not copy messages.'),
     )
   }
@@ -150,7 +150,12 @@ export default function Reengagement() {
                   <tr key={l.id} className="border-t border-line-soft">
                     <td className="px-3 py-2 font-medium text-ink">
                       {l.name}
-                      <span className="block text-xs text-ink-mute">{l.phone}</span>
+                      <span className="block text-xs text-ink-mute">
+                        {l.phone}
+                        <a href={waLink(l.phone, personal(l))} target="_blank" rel="noreferrer" className="ml-1.5 font-semibold text-plum">
+                          WhatsApp
+                        </a>
+                      </span>
                     </td>
                     <td className="px-3 py-2 text-ink-soft">{l.stage}</td>
                     <td className="px-3 py-2 text-ink-soft">{l.collection}</td>
@@ -244,7 +249,7 @@ export default function Reengagement() {
                 className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:opacity-50"
               >
                 <CalendarPlus size={15} />
-                Schedule tasks ({Math.min(matching.length, 100)})
+                Schedule tasks ({matching.length})
               </button>
               <button
                 type="button"

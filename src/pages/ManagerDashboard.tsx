@@ -4,7 +4,8 @@ import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat } from '../components/ui'
 import type { Period } from '../components/ui'
-import { LEADS, OPEN_LEAD, PERIOD_LABEL, SALESPEOPLE, TASKS, VISITS, inPeriod } from '../data/store'
+import { LEADS, OPEN_LEAD, periodLabel, SALESPEOPLE, TASK_FOR, TASKS, VISITS, inPeriod, managerOf } from '../data/store'
+import { PREVIEW, previewSees } from '../data/db'
 import { avatar, type Role } from '../data/types'
 import { barWidth, pct } from '../lib/format'
 
@@ -18,9 +19,11 @@ export default function ManagerDashboard({
   go: (r: Route) => void
 }) {
   const [period, setPeriod] = useState<Period>('all')
-  const inP = LEADS.filter((l) => inPeriod(l, period))
+  const inP = LEADS.filter((l) => previewSees(l) && inPeriod(l, period))
   // One row per active salesperson, worked out from their leads and tasks.
-  const team = SALESPEOPLE.map((rep) => {
+  // The owner previewing a manager sees that manager's salespeople; a manager's own list is already theirs only.
+  const reps = PREVIEW.role === 'manager' && PREVIEW.name ? SALESPEOPLE.filter((r) => managerOf(r) === PREVIEW.name) : SALESPEOPLE
+  const team = reps.map((rep) => {
     const mine = inP.filter((l) => l.rep === rep)
     return {
       rep,
@@ -71,14 +74,14 @@ export default function ManagerDashboard({
         aria-label="Team numbers"
         className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]"
       >
-        <Stat label={`Leads ${PERIOD_LABEL[period]}`} value={totalLeads} note={`across ${team.length} salespeople`} />
+        <Stat label={`Leads ${periodLabel(period)}`} value={totalLeads} note={`across ${team.length} salespeople`} />
         <Stat label="Visits scheduled" value={totalVisits} note={`${pct(totalVisits, totalLeads)} of leads`} noteTone="soft" />
         <Stat label="Purchased" value={totalWon} note={`${pct(totalWon, totalLeads)} of leads`} noteTone="good" />
         <Stat label="Overdue follow-ups" value={totalLate} note="across the team" noteTone="bad" />
       </section>
 
       <Card className="flex flex-col gap-0">
-        <CardHead title="How each salesperson is doing" aside={PERIOD_LABEL[period]} />
+        <CardHead title="How each salesperson is doing" aside={periodLabel(period)} />
         <div className="-mx-5 mt-2 overflow-x-auto">
           <table className="w-full min-w-[720px] border-collapse text-[13px]">
             <thead>
@@ -88,7 +91,8 @@ export default function ManagerDashboard({
                 <th scope="col" className="px-3 py-2.5 font-medium">Not contacted</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Visits</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Purchased</th>
-                <th scope="col" className="px-5 py-2.5 text-right font-medium">Overdue</th>
+                <th scope="col" className="px-3 py-2.5 text-right font-medium">Overdue</th>
+                <th scope="col" className="px-5 py-2.5"><span className="sr-only">Give a task</span></th>
               </tr>
             </thead>
             <tbody>
@@ -113,12 +117,25 @@ export default function ManagerDashboard({
                     <td className={`px-3 py-3 font-semibold ${t.fresh ? 'text-bad' : 'text-good'}`}>{t.fresh}</td>
                     <td className="px-3 py-3">{t.visits}</td>
                     <td className="px-3 py-3 font-semibold text-good">{t.won}</td>
-                    <td className="px-5 py-3 text-right">
+                    <td className="px-3 py-3 text-right">
                       {t.late ? (
                         <Pill tone="bg-[#FDE8E6] text-[#9A2A1C]">{t.late} late</Pill>
                       ) : (
                         <span className="text-ink-mute">none</span>
                       )}
+                    </td>
+                    <td className="px-5 py-3 text-right">
+                      <button
+                        type="button"
+                        aria-label={`Give ${t.rep} a task`}
+                        onClick={() => {
+                          TASK_FOR.rep = t.rep
+                          go('tasks')
+                        }}
+                        className="min-h-8 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-xs font-semibold text-ink-soft hover:border-plum hover:text-plum"
+                      >
+                        + Task
+                      </button>
                     </td>
                   </tr>
                 )

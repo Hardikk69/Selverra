@@ -4,7 +4,7 @@ import type { Route } from '../components/Shell'
 import { SESSION } from '../data/auth'
 import { Bar, Card, CardHead, PageHead, PeriodChips, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
-import { LEADS, OPEN_LEAD, PERIOD_LABEL, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
+import { LEADS, OPEN_LEAD, periodLabel, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
 import { STAGES, STAGE_COLOR, TASK_CHIP, type Role } from '../data/types'
 import { barWidth } from '../lib/format'
 
@@ -25,12 +25,29 @@ export default function SalesDashboard({
   const [toast, setToast] = useState<string | null>(null)
   const [done, setDone] = useState<Record<string, boolean>>({})
 
-  // A salesperson sees only their own work. The owner previewing this view sees everyone's.
+  // Salespeople see only their own work; BDMs see their own tasks and their own + HNI/Ultra HNI leads.
   const me = SESSION.user!
-  const isMine = (rep: string) => me.role !== 'sales' || rep === me.name
-  const myLeads = LEADS.filter((l) => isMine(l.rep))
-  const myTasks = TASKS.filter((t) => isMine(t.rep))
-  const myVisits = VISITS.filter((v) => isMine(v.rep))
+  const isHni = (id?: string) => {
+    if (!id) return false
+    const l = LEADS.find((x) => x.id === id)
+    return l?.category === 'HNI' || l?.category === 'Ultra HNI'
+  }
+  const myLeads =
+    me.role === 'sales'
+      ? LEADS.filter((l) => l.rep === me.name)
+      : me.role === 'bdm' || role === 'bdm'
+        ? LEADS.filter((l) => l.rep === me.name || l.category === 'HNI' || l.category === 'Ultra HNI')
+        : LEADS
+  const myTasks =
+    me.role === 'sales' || me.role === 'bdm' || role === 'bdm'
+      ? TASKS.filter((t) => t.rep === me.name)
+      : TASKS
+  const myVisits =
+    me.role === 'sales'
+      ? VISITS.filter((v) => v.rep === me.name)
+      : me.role === 'bdm' || role === 'bdm'
+        ? VISITS.filter((v) => v.rep === me.name || isHni(v.id))
+        : VISITS
 
   const fresh = myLeads.find((l) => l.stage === 'New lead')
   const plan = myTasks.filter((t) => t.due === 'today').map((t) => ({
@@ -53,7 +70,7 @@ export default function SalesDashboard({
   return (
     <>
       <PageHead
-        title={me.role === 'sales' ? `${GREETING}, ${me.name.split(' ')[0]}` : GREETING}
+        title={me.role === 'sales' || me.role === 'bdm' ? `${GREETING}, ${me.name.split(' ')[0]}` : GREETING}
         sub={`Here's your day · ${TODAY}`}
       >
         <RoleSwitch role={role} setRole={setRole} />
@@ -127,7 +144,7 @@ export default function SalesDashboard({
           noteTone={overdue ? 'bad' : 'good'}
         />
         <Stat
-          label={`Visits scheduled ${PERIOD_LABEL[period]}`}
+          label={`Visits scheduled ${periodLabel(period)}`}
           value={String(visits)}
           note={`from ${mine.length} leads`}
           noteTone="soft"
@@ -212,7 +229,7 @@ export default function SalesDashboard({
         <div className="flex min-w-0 flex-[2_1_320px] flex-col gap-4">
           <Card className="flex flex-col gap-2.5">
             <CardHead
-              title={`${mine.length} leads ${PERIOD_LABEL[period]}`}
+              title={`${mine.length} leads ${periodLabel(period)}`}
               aside={
                 <a
                   href="#/leads"
@@ -227,7 +244,7 @@ export default function SalesDashboard({
               }
             />
             {pipeline.length === 0 ? (
-              <p className="m-0 text-[13px] text-ink-mute">No leads {PERIOD_LABEL[period]}.</p>
+              <p className="m-0 text-[13px] text-ink-mute">No leads {periodLabel(period)}.</p>
             ) : null}
             {pipeline.map((p) => (
               <div

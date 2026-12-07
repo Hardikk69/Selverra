@@ -91,13 +91,21 @@ const DEFAULT_SECTIONS: Section[] = [
       { id: 'rules', label: 'Change automatic task rules', hint: 'The rules that create tasks on their own', on: false },
     ],
   },
+  {
+    id: 'events',
+    name: 'Events',
+    open: false,
+    actions: [
+      { id: 'edit', label: 'Create and edit events', hint: 'Guest list upload, check-ins, expenses. Managers only see events shared with them.', on: false },
+    ],
+  },
   { id: 'sync', name: 'Sync Data', open: false, actions: [] },
   { id: 'settings', name: 'Settings', open: false, actions: [] },
 ]
 
 
 /** The saved access for a team, shown as section cards. Keys are 'section.open', 'section.scope', 'section.action'. */
-function sectionsFor(group: string, baseRole: 'owner' | 'manager' | 'sales' = 'sales'): Section[] {
+function sectionsFor(group: string, baseRole: 'owner' | 'manager' | 'sales' | 'bdm' = 'sales'): Section[] {
   const a = { ...DEFAULT_ACCESS[group], ...DEFAULT_ACCESS[baseRole === 'manager' ? 'managers' : baseRole], ...DOC.settings.access[group] }
   const get = (k: string, fallback: boolean | string) => (group === 'owners' || baseRole === 'owner' ? (k.endsWith('.scope') ? 'Everyone' : true) : a[k] ?? fallback)
   return DEFAULT_SECTIONS.map((s) => ({

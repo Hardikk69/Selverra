@@ -1,19 +1,20 @@
-// Sign-in and staff accounts, shared by the Worker (KV) and the Vite dev server (a JSON file).
+// Sign-in and staff accounts, shared by the Worker and the Vite dev server, stored in Supabase.
 // The owner signs in with ADMIN_EMAIL / ADMIN_PASSWORD (Worker secrets, or .env in dev) and
-// creates manager and salesperson accounts from Settings → People.
+// creates manager and salesperson accounts from Settings → People. A manager adds and runs their own
+// salespeople (managerId), granting only campaigns the manager can see.
 //
 //   POST /api/auth/login     {email, password}   sets the session cookie
 //   POST /api/auth/logout
 //   GET  /api/auth/me                            the signed-in user, or 401
 //   POST /api/auth/password  {current, next}     change your own password
-//   GET  /api/users                              owner: full list; others: names and roles only
-//   POST /api/users                              owner: create
-//   PATCH  /api/users/:id                        owner: edit, switch off, reset password
-//   DELETE /api/users/:id                        owner: delete
+//   GET  /api/users                              owner: full list; manager: the salespeople they may change, in full; others: names and roles only
+//   POST /api/users                              owner: create; manager: create a salesperson under them
+//   PATCH  /api/users/:id                        owner, or a manager for a salesperson under them or under no manager
+//   DELETE /api/users/:id                        same as PATCH
 
-export type Role = 'owner' | 'manager' | 'sales'
+export type Role = 'owner' | 'manager' | 'sales' | 'bdm'
 
-/** The few KV calls used; the dev server passes a file-backed stand-in. */
+/** The few key-value calls used; server/supabase.ts implements them on the public.kv table. */
 export type Store = {
   get(key: string, type: 'json'): Promise<any>
   put(key: string, value: string, opts?: { expirationTtl?: number }): Promise<void>
@@ -27,9 +28,11 @@ type Account = {
   name: string
   email: string
   phone: string
-  role: 'manager' | 'sales'
+  role: 'manager' | 'sales' | 'bdm'
   /** Meta campaign ids this account may see (server/scope.ts). Missing on accounts made before this field. */
   campaigns?: string[]
+  /** Salespeople only: the manager they report to, who may add, edit and switch off their account. */
+  managerId?: string
   active: boolean
   /** Ask for a new password at the next sign-in (set on create and on an owner reset). */
   mustChange: boolean
@@ -42,7 +45,11 @@ type Account = {
 }
 
 /** What the browser gets: never the salt or hash. */
-export type PublicUser = Omit<Account, 'salt' | 'hash' | 'ver' | 'role'> & { role: Role }
+export type PublicUser = Omit<Account, 'salt' | 'hash' | 'ver' | 'role'> & {
+  role: Role
+  /** Managers: their salespeople's names, which scope what they see (server/crm.ts, 'Their team'). */
+  team?: string[]
+}
 
 const SESSION_DAYS = 30
 const MAX_FAILS = 8
@@ -73,6 +80,9 @@ function same(a: string, b: string) {
 }
 
 const strip = ({ salt: _s, hash: _h, ver: _v, ...u }: Account): PublicUser => u
+/** The signed-in view of an account: a manager also carries the names of the salespeople under them. */
+const withTeam = (a: Account, all: Account[]): PublicUser =>
+  a.role === 'manager' ? { ...strip(a), team: all.filter((x) => x.role === 'sales' && x.managerId === a.id).map((x) => x.name) } : strip(a)
 const ownerUser = (env: AuthEnv): PublicUser => ({
   id: 'owner',
   name: env.ADMIN_NAME || 'Owner',
@@ -85,7 +95,7 @@ const ownerUser = (env: AuthEnv): PublicUser => ({
   lastLogin: null,
 })
 
-// ponytail: every account in one KV key, read-modify-write. Fine for a team of tens edited by one owner;
+// ponytail: every account in one key, read-modify-write. Fine for a team of tens edited by one owner;
 // move to D1 if several people edit accounts at once.
 export const loadAccounts = async (s: Store): Promise<Account[]> => (await s.get('users', 'json')) ?? []
 const saveAccounts = (s: Store, a: Account[]) => s.put('users', JSON.stringify(a))
@@ -110,8 +120,9 @@ export async function sessionUser(req: Request, env: AuthEnv): Promise<PublicUse
   const s: { uid: string; ver: number } | null = await env.store.get(`session:${token}`, 'json')
   if (!s) return null
   if (s.uid === 'owner') return env.ADMIN_EMAIL && env.ADMIN_PASSWORD ? ownerUser(env) : null
-  const a = (await loadAccounts(env.store)).find((x) => x.id === s.uid)
-  return a && a.active && a.ver === s.ver ? strip(a) : null
+  const all = await loadAccounts(env.store)
+  const a = all.find((x) => x.id === s.uid)
+  return a && a.active && a.ver === s.ver ? withTeam(a, all) : null
 }
 
 async function startSession(req: Request, env: AuthEnv, uid: string, ver: number, user: PublicUser) {
@@ -166,7 +177,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
     await store.delete(failKey)
     a.lastLogin = new Date().toISOString()
     await saveAccounts(store, accounts)
-    return startSession(req, env, a.id, a.ver, strip(a))
+    return startSession(req, env, a.id, a.ver, withTeam(a, accounts))
   }
 
   if (pathname === '/api/auth/logout' && req.method === 'POST') {
@@ -195,27 +206,37 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
     a.ver++
     await saveAccounts(store, accounts)
     // The bump ended this session too: start a fresh one so they stay signed in.
-    return startSession(req, env, a.id, a.ver, strip(a))
+    return startSession(req, env, a.id, a.ver, withTeam(a, accounts))
   }
 
   // ---- /api/users ----
   const accounts = await loadAccounts(store)
+  const isOwner = me.role === 'owner'
+  /**
+   * Accounts this user may see in full and change: every one for the owner; for a manager, salespeople under them
+   * and salespeople under no manager (editing one does not move it under them).
+   */
+  const runs = (a: Account) => isOwner || (me.role === 'manager' && a.role === 'sales' && (!a.managerId || a.managerId === me.id))
   if (pathname === '/api/users' && req.method === 'GET') {
-    if (me.role === 'owner') return json(200, { users: accounts.map(strip) })
-    // Managers and salespeople need names to assign leads and tasks, nothing more.
-    return json(200, { users: accounts.filter((a) => a.active).map(({ id, name, role, active }) => ({ id, name, role, active })) })
+    // Everyone else needs names to assign leads and tasks, nothing more.
+    const users = accounts.filter((a) => runs(a) || a.active).map((a) => (runs(a) ? strip(a) : { id: a.id, name: a.name, role: a.role, active: a.active }))
+    return json(200, { users })
   }
-  if (me.role !== 'owner') return json(403, { error: 'Only the owner can change accounts.' })
+  if (!isOwner && me.role !== 'manager') return json(403, { error: 'Only the owner or a manager can change accounts.' })
+  // A manager grants only campaigns they can see themselves.
+  const grantable = (v: unknown) => (isOwner ? ids(v) : ids(v).filter((c) => me.campaigns?.includes(c)))
+  const managerOf = (v: unknown) => accounts.find((m) => m.id === v && m.role === 'manager')?.id
 
   if (pathname === '/api/users' && req.method === 'POST') {
     const b = await body(req)
     const name = str(b.name)
     const email = str(b.email).toLowerCase()
     const password = typeof b.password === 'string' ? b.password : ''
-    const role = b.role === 'manager' ? 'manager' : b.role === 'sales' ? 'sales' : null
+    const role = b.role === 'manager' || b.role === 'sales' || b.role === 'bdm' ? (b.role as Account['role']) : null
     if (!name) return json(400, { error: 'Enter a name.' })
     if (!validEmail(email)) return json(400, { error: 'Enter a valid email address.' })
-    if (!role) return json(400, { error: 'Pick Manager or Salesperson.' })
+    if (!role) return json(400, { error: 'Pick Manager, Salesperson or BDM.' })
+    if (!isOwner && role !== 'sales') return json(403, { error: 'Managers can add salespeople only.' })
     if (password.length < 8) return json(400, { error: 'Password needs at least 8 characters.' })
     if (email === env.ADMIN_EMAIL?.toLowerCase() || accounts.some((a) => a.email === email))
       return json(409, { error: 'Someone already uses this email.' })
@@ -226,7 +247,8 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
       email,
       phone: str(b.phone),
       role,
-      campaigns: ids(b.campaigns),
+      campaigns: grantable(b.campaigns),
+      managerId: role !== 'sales' ? undefined : isOwner ? managerOf(b.managerId) : me.id,
       active: b.active !== false,
       mustChange: b.mustChange !== false,
       salt,
@@ -242,6 +264,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
   const id = pathname.match(/^\/api\/users\/([0-9a-f]+)$/)?.[1]
   const a = id ? accounts.find((x) => x.id === id) : undefined
   if (!a) return json(404, { error: 'No such account.' })
+  if (!runs(a)) return json(403, { error: 'You can change only your own salespeople.' })
 
   if (req.method === 'PATCH') {
     const b = await body(req)
@@ -250,8 +273,11 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
       a.name = str(b.name)
     }
     if ('phone' in b) a.phone = str(b.phone)
-    if (b.role === 'manager' || b.role === 'sales') a.role = b.role
-    if ('campaigns' in b) a.campaigns = ids(b.campaigns)
+    if (isOwner && (b.role === 'manager' || b.role === 'sales' || b.role === 'bdm')) a.role = b.role
+    if (isOwner && 'managerId' in b) a.managerId = managerOf(b.managerId)
+    if (a.role !== 'sales') delete a.managerId
+    // A manager's edit keeps any campaigns the owner granted that the manager cannot see.
+    if ('campaigns' in b) a.campaigns = [...(isOwner ? [] : (a.campaigns ?? []).filter((c) => !me.campaigns?.includes(c))), ...grantable(b.campaigns)]
     if (typeof b.mustChange === 'boolean') a.mustChange = b.mustChange
     if (typeof b.active === 'boolean') a.active = b.active
     if (typeof b.password === 'string' && b.password) {

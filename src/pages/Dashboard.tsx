@@ -1,11 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { SlaBanner } from '../components/CrmDialogs'
 import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
-import { Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat } from '../components/ui'
+import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
-import { CAMPAIGNS, LEADS, PERIOD_LABEL, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
-import { SOURCES, type Role } from '../data/types'
+import { CAMPAIGNS, LEADS, periodLabel, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
+import { SOURCES, avatar, type Lead, type Role } from '../data/types'
+import { listUsers, SESSION, setMembers, updateUser, type User } from '../data/auth'
 import { barWidth, inr } from '../lib/format'
 
 export default function Dashboard({
@@ -90,13 +91,13 @@ export default function Dashboard({
           noteTone="soft"
         />
         <Card className="flex flex-col gap-2">
-          <span className="text-[13px] font-medium text-ink-mute">Leads {PERIOD_LABEL[period]}</span>
+          <span className="text-[13px] font-medium text-ink-mute">Leads {periodLabel(period)}</span>
           <span className="text-4xl font-bold tracking-[-0.02em]">{inP.length}</span>
           {link('leads', 'Open leads →')}
         </Card>
         <Card className="flex flex-col gap-2">
           <span className="text-[13px] font-medium text-ink-mute">
-            Site visits scheduled {PERIOD_LABEL[period]}
+            Site visits scheduled {periodLabel(period)}
           </span>
           <span className="text-4xl font-bold tracking-[-0.02em]">{visits}</span>
           {link('tasks', 'See visit tasks →')}
@@ -141,7 +142,7 @@ export default function Dashboard({
         </Card>
 
         <Card className="flex flex-col gap-3">
-          <CardHead title="Where leads came from" aside={PERIOD_LABEL[period]} />
+          <CardHead title="Where leads came from" aside={periodLabel(period)} />
           {SOURCES.map((name, i) => (
             <div
               key={name}
@@ -153,6 +154,8 @@ export default function Dashboard({
             </div>
           ))}
         </Card>
+
+        {SESSION.user!.role === 'owner' && role === 'owner' ? <TeamsCard leads={inP} /> : null}
 
         <Card className="flex flex-col gap-3">
           <CardHead title="Cost per lead by campaign" aside={link('campaigns', 'All campaigns →')} />
@@ -169,5 +172,72 @@ export default function Dashboard({
         </Card>
       </section>
     </>
+  )
+}
+
+/**
+ * Owner only: each manager with the salespeople under them and how their leads are doing.
+ * A salesperson's Manager box moves them to another manager (or to none) on the spot.
+ */
+function TeamsCard({ leads }: { leads: Lead[] }) {
+  const [users, setUsers] = useState<User[] | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+  const load = () => listUsers().then((u) => (setUsers(u), setMembers(u)), (e: Error) => setToast(`Could not load the team: ${e.message}`))
+  useEffect(() => void load(), [])
+  if (!users) return null
+  const sales = users.filter((u) => u.role === 'sales' && u.active)
+  const mgrs = users.filter((u) => u.role === 'manager' && u.active)
+  const groups = [...mgrs.map((m) => ({ id: m.id, name: m.name })), { id: '', name: 'No manager' }]
+  const stats = (names: string[]) => {
+    const mine = leads.filter((l) => names.includes(l.rep))
+    return `${mine.length} leads · ${mine.filter((l) => l.stage === 'Purchased').length} purchased`
+  }
+  const move = (u: User, managerId: string) =>
+    updateUser(u.id, { managerId }).then(
+      () => (setToast(`${u.name} now reports to ${mgrs.find((m) => m.id === managerId)?.name ?? 'no manager'}.`), load()),
+      (e: Error) => setToast(e.message),
+    )
+
+  return (
+    <Card className="flex flex-col gap-3">
+      <CardHead title="Managers and their teams" aside={`${mgrs.length} managers · ${sales.length} salespeople`} />
+      {groups.map((g) => {
+        const team = sales.filter((u) => (g.id ? u.managerId === g.id : !mgrs.some((m) => m.id === u.managerId)))
+        if (!g.id && !team.length) return null
+        return (
+          <div key={g.id || 'none'} className="flex flex-col gap-1.5 border-t border-line-soft pt-3">
+            <div className="flex items-baseline justify-between gap-2 text-[13px]">
+              <span className="font-semibold">{g.name}</span>
+              <span className="text-ink-mute">{stats([g.name, ...team.map((u) => u.name)])}</span>
+            </div>
+            {team.length === 0 ? <span className="text-xs text-ink-mute">No salespeople yet. Pick this manager in a salesperson's box below.</span> : null}
+            {team.map((u) => {
+              const [initials, bg] = avatar(u.name)
+              return (
+                <div key={u.id} className="flex items-center gap-2.5 text-[13px]">
+                  <Avatar initials={initials} bg={bg} />
+                  <span className="min-w-0 flex-1 truncate">{u.name}</span>
+                  <span className="text-xs text-ink-mute">{leads.filter((l) => l.rep === u.name).length} leads</span>
+                  <select
+                    aria-label={`${u.name}'s manager`}
+                    value={mgrs.some((m) => m.id === u.managerId) ? u.managerId : ''}
+                    onChange={(e) => void move(u, e.target.value)}
+                    className="min-h-8 rounded-[8px] border border-[#DCD5D1] bg-surface px-2 text-xs text-ink"
+                  >
+                    <option value="">No manager</option>
+                    {mgrs.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )
+            })}
+          </div>
+        )
+      })}
+      {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
+    </Card>
   )
 }

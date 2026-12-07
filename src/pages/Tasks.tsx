@@ -4,7 +4,7 @@ import { IconPlus } from '../components/icons'
 import { Avatar, Card, PageHead, Segmented, Select, Toast } from '../components/ui'
 import { AUTO_RULES, can, DOC, save, useCrm } from '../data/db'
 import { SESSION } from '../data/auth'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, dayIso, saveTasks, taskWhen } from '../data/store'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASK_FOR, TASKS, dayIso, saveTasks, taskWhen } from '../data/store'
 import { TASK_CHIP, avatar, type Task, type TaskType } from '../data/types'
 
 const TYPES: TaskType[] = ['Call', 'Message', 'Site visit', 'Future contact', 'Other']
@@ -28,20 +28,26 @@ const dayLabel = (iso: string) => {
 export default function Tasks({ go }: { go: (r: Route) => void }) {
   useCrm()
   const list = TASKS
-  const [whose, setWhose] = useState('Everyone')
+  const [whose, setWhose] = useState(() => (can('tasks.scope') === 'Their team' ? 'Whole team' : 'Everyone'))
   const [view, setViewState] = useState<'list' | 'board'>(() => (localStorage.getItem('tasks.view') === 'board' ? 'board' : 'list'))
   const setView = (v: 'list' | 'board') => (localStorage.setItem('tasks.view', v), setViewState(v))
   const [over, setOver] = useState<string | null>(null)
-  const [form, setForm] = useState(BLANK)
+  // "+ Task" on the team dashboard opens this page with that salesperson already picked.
+  const [form, setForm] = useState(() => {
+    const rep = TASK_FOR.rep
+    TASK_FOR.rep = ''
+    return { ...BLANK(), rep }
+  })
   const [toast, setToast] = useState<{ text: string; undo?: Task[] } | null>(null)
   const auto = DOC.settings.auto
-  const rulesOk = SESSION.user!.role !== 'sales' || can('tasks.rules') === true
+  const rulesOk = SESSION.user!.role === 'owner' || SESSION.user!.role === 'manager' || can('tasks.rules') === true
 
   const commit = (next: Task[], text?: string) => {
     const before = [...list]
     const err = saveTasks(next)
     if (err) setToast({ text: err })
     else if (text) setToast({ text, undo: before })
+    return err
   }
 
   const add = (e: FormEvent) => {
@@ -63,9 +69,9 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
       urgent: form.urgent,
       ...taskWhen(form.date, form.at),
     }
-    commit([...list, t])
+    if (commit([...list, t])) return
     setForm({ ...BLANK(), type: form.type, rep: form.rep })
-    setToast({ text: `Added for ${form.date === dayIso() ? 'today' : dayLabel(form.date)} at ${form.at}.` })
+    setToast({ text: `Added${t.rep === SESSION.user!.name ? '' : ` for ${t.rep}`}, ${form.date === dayIso() ? 'today' : dayLabel(form.date)} at ${form.at}.` })
   }
 
   const update = (id: string, patch: Partial<Task>, text?: string) =>
@@ -85,7 +91,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
     go('lead')
   }
 
-  const mine = list.filter((t) => whose === 'Everyone' || t.rep === whose).sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
+  const mine = list.filter((t) => whose === 'Everyone' || whose === 'Whole team' || t.rep === whose).sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
   const open = mine.filter((t) => !t.done)
   const overdue = open.filter((t) => t.due === 'overdue')
   const today = open.filter((t) => t.due === 'today')
@@ -172,7 +178,11 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
     )
   }
 
-  const people = [...new Set([...SALESPEOPLE, ...list.map((t) => t.rep)])].filter((r) => r && r !== 'Unassigned')
+  // Only people whose tasks this user can see: a scoped role has no one else to pick.
+  const scope = can('tasks.scope')
+  const people = [...new Set([...(scope === 'Only their own' ? [] : SALESPEOPLE), ...list.map((t) => t.rep)])].filter((r) => r && r !== 'Unassigned')
+  const me = SESSION.user!.name
+  const assign = can('tasks.assign') === true
   const autoOn = AUTO_LIST.filter((r) => auto[r.id] !== false).length
 
   const ctl = 'min-h-9 rounded-lg border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
@@ -284,7 +294,11 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             { id: 'board', label: 'Board' },
           ]}
         />
-        {people.length ? <Select label="Whose tasks" value={whose} options={['Everyone', ...people]} onChange={setWhose} /> : null}
+        {scope === 'Only their own' ? (
+          <span className="self-center text-xs text-ink-mute">Showing your own tasks</span>
+        ) : people.length ? (
+          <Select label="Whose tasks" value={whose} options={[scope === 'Their team' ? 'Whole team' : 'Everyone', ...people]} onChange={setWhose} />
+        ) : null}
       </PageHead>
 
       {/* Quick add: type a title and press Enter. Everything else has a sensible default. */}
@@ -336,19 +350,16 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             <input type="date" aria-label="Due date" value={form.date} min={dayIso()} onChange={(e) => setForm({ ...form, date: e.target.value || dayIso() })} className={ctl} />
             <input type="time" aria-label="Time" value={form.at} onChange={(e) => setForm({ ...form, at: e.target.value || '10:00' })} className={ctl} />
             <span className="mx-1 h-5 w-px bg-line" aria-hidden="true" />
-            <input
-              list="task-people"
-              aria-label="Assign to"
-              value={form.rep}
-              onChange={(e) => setForm({ ...form, rep: e.target.value })}
-              placeholder="Assign to"
-              className={`${ctl} w-[140px]`}
-            />
-            <datalist id="task-people">
-              {people.map((p) => (
-                <option key={p} value={p} />
-              ))}
-            </datalist>
+            {assign ? (
+              <select aria-label="Assign to" value={form.rep} onChange={(e) => setForm({ ...form, rep: e.target.value })} className={`${ctl} max-w-[180px]`}>
+                <option value="">For me</option>
+                {[...new Set([...SALESPEOPLE, ...(form.rep ? [form.rep] : [])])].filter((p) => p !== me).map((p) => (
+                  <option key={p} value={p}>
+                    For {p}
+                  </option>
+                ))}
+              </select>
+            ) : null}
             <label className="flex min-h-9 cursor-pointer items-center gap-2 px-1 text-[13px] text-ink-soft">
               <input type="checkbox" checked={form.urgent} onChange={(e) => setForm({ ...form, urgent: e.target.checked })} className="h-4 w-4 accent-bad" />
               High priority

@@ -2,7 +2,7 @@
 // product wishlist, occasions & LTV, price estimates, custom orders,
 // re-engagement batches, and the activity/audit log.
 import { useSyncExternalStore } from 'react'
-import { COLLECTIONS } from './types'
+import { COLLECTIONS, STAGES, STAGE_COLOR, type Stage } from './types'
 import { DOC, onDoc, save } from './db'
 import { LEADS, MEMBERS, TASKS, dayIso, saveTasks, taskWhen } from './store'
 
@@ -180,7 +180,7 @@ export type TeamRole = {
   id: string
   name: string
   blurb: string
-  baseRole: 'owner' | 'manager' | 'sales'
+  baseRole: 'owner' | 'manager' | 'sales' | 'bdm'
   reportsTo: string
   members: string[]
   builtIn?: boolean
@@ -190,6 +190,7 @@ const DEFAULT_TEAMS: TeamRole[] = [
   { id: 'owners', name: 'Owners', blurb: 'Full access to everything', baseRole: 'owner', reportsTo: 'Nobody', members: [], builtIn: true },
   { id: 'managers', name: 'Managers', blurb: 'Run the sales team, assign leads and tasks', baseRole: 'manager', reportsTo: 'Owners', members: [], builtIn: true },
   { id: 'sales', name: 'Sales team', blurb: 'Work their own leads, calls and visits', baseRole: 'sales', reportsTo: 'Managers', members: [], builtIn: true },
+  { id: 'bdm', name: 'BDM', blurb: 'HNI and Ultra HNI leads, plus events', baseRole: 'bdm', reportsTo: 'Owners', members: [], builtIn: true },
   { id: 'agency', name: 'Marketing agency', blurb: 'Sees campaign results only, no customer data', baseRole: 'sales', reportsTo: 'Owners', members: [], builtIn: true },
 ]
 
@@ -201,7 +202,30 @@ type StoreState = {
   catalogue: CatalogueItem[]
   batches: ReengageBatch[]
   teams?: TeamRole[]
+  /** Settings → Pipeline stages: board order and colours. Names are fixed: the automatic tasks key on them. */
+  pipeline?: { order: string[]; colors: Record<string, string> }
+  /** Settings → Collections. Hidden ones leave filters and forms; their leads keep them. */
+  collections?: CollectionSetting[]
+  /** Today's gold rate per gram, by metal, set by an owner or manager; the estimate builder starts from it. */
+  rates?: { day: string; by: string; perGram: Record<string, number> }
+  /** Repairs, old-gold exchanges and savings-scheme memberships, per lead. */
+  services?: Service[]
 }
+export const SERVICE_KINDS = ['Repair / resizing', 'Old gold exchange', 'Savings scheme'] as const
+export type Service = {
+  id: string
+  leadId: string
+  kind: (typeof SERVICE_KINDS)[number]
+  title: string
+  /** Repair charge, exchange credit, or monthly instalment (₹). */
+  amount: number
+  /** Repair or exchange: Open / Done. Scheme: instalments paid so far. */
+  status: string
+  /** Repair ready date, or scheme maturity date. */
+  due: string
+  createdAt: string
+}
+export type CollectionSetting = { name: string; team: string; words: string; on: boolean }
 
 // Kept in the CRM doc (data/db.ts), so every device sees the same.
 function loadState(): StoreState {
@@ -214,20 +238,50 @@ function loadState(): StoreState {
     catalogue: parsed.catalogue?.length ? parsed.catalogue : DEFAULT_CATALOGUE,
     batches: parsed.batches ?? [],
     teams: parsed.teams?.length ? parsed.teams : undefined,
+    pipeline: parsed.pipeline,
+    collections: parsed.collections,
+    rates: parsed.rates,
+    services: parsed.services ?? [],
   }
 }
 
+const DEFAULT_ORDER = [...STAGES]
+const DEFAULT_COLORS = { ...STAGE_COLOR }
+const ALL_COLLECTIONS = [...COLLECTIONS]
+/** Lay the saved pipeline and collection settings over STAGES, STAGE_COLOR and COLLECTIONS, which every page reads. */
+function applySettings() {
+  const p = state.pipeline
+  const order = [...(p?.order ?? []).filter((x) => DEFAULT_ORDER.includes(x as Stage)), ...DEFAULT_ORDER.filter((x) => !p?.order?.includes(x))]
+  ;(STAGES as unknown as string[]).splice(0, STAGES.length, ...order)
+  Object.assign(STAGE_COLOR, DEFAULT_COLORS, p?.colors)
+  const cs = state.collections
+  COLLECTIONS.splice(0, COLLECTIONS.length, ...(cs ? cs.filter((c) => c.on).map((c) => c.name) : ALL_COLLECTIONS))
+  // Match words: a Meta lead with no collection takes the first whose word is in its campaign, ad set or answers.
+  const ws = (cs ?? []).filter((c) => c.on).map((c) => ({ name: c.name, words: c.words.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean) }))
+  if (ws.length)
+    for (const l of LEADS) {
+      if (l.collection !== '—') continue
+      const text = [l.campaign, l.adset, ...l.answers.map(([, a]) => a)].join(' ').toLowerCase()
+      l.collection = ws.find((c) => c.words.some((w) => text.includes(w)))?.name ?? '—'
+    }
+}
+export const getCollectionSettings = () => state.collections
+export const getAllCollections = () => ALL_COLLECTIONS
+
 let state: StoreState = loadState()
+applySettings()
 let version = 0
 const listeners = new Set<() => void>()
 
 function emit() {
   version++
-  save([{ t: 'modules', v: state }])
+  const err = save([{ t: 'modules', v: state }])
   listeners.forEach((f) => f())
+  return err
 }
 onDoc.add(() => {
   state = loadState()
+  applySettings()
   version++
   listeners.forEach((f) => f())
 })
@@ -242,6 +296,39 @@ export function useCrmStore() {
   )
 }
 
+export function savePipeline(order: string[], colors: Record<string, string>) {
+  state = { ...state, pipeline: { order, colors } }
+  applySettings()
+  return emit()
+}
+export function saveCollections(list: CollectionSetting[]) {
+  state = { ...state, collections: list }
+  applySettings()
+  return emit()
+}
+
+export const getRates = () => state.rates
+export function saveRates(perGram: Record<string, number>, by: string) {
+  state = { ...state, rates: { day: new Date().toLocaleDateString('en-CA'), by, perGram: { ...state.rates?.perGram, ...perGram } } }
+  return emit()
+}
+
+export const getServices = (leadId: string) => (state.services ?? []).filter((x) => x.leadId === leadId)
+export function saveService(x: Omit<Service, 'id' | 'createdAt'> & { id?: string }, leadName: string, actor: string) {
+  const all = state.services ?? []
+  const was = x.id ? all.find((y) => y.id === x.id) : undefined
+  const next: Service = { ...x, id: was?.id ?? `svc-${Date.now()}`, createdAt: was?.createdAt ?? new Date().toISOString() }
+  state = {
+    ...state,
+    services: was ? all.map((y) => (y.id === next.id ? next : y)) : [next, ...all],
+    activity: [
+      makeActivity({ leadId: x.leadId, leadName, actor, type: 'order', summary: `${was ? 'Updated' : 'Added'} ${x.kind.toLowerCase()}: ${x.title} (${x.status})` }),
+      ...state.activity,
+    ].slice(0, 1000),
+  }
+  return emit()
+}
+
 const EMPTY_PROFILE: LeadProfile = { wishlist: [], totalSpend: 0, referrals: 0 }
 
 export const getProfile = (leadId: string): LeadProfile => state.profiles[leadId] ?? EMPTY_PROFILE
@@ -254,16 +341,14 @@ export const getActivity = (leadId?: string): ActivityEntry[] =>
   leadId ? state.activity.filter((a) => a.leadId === leadId) : state.activity
 export const getBatches = (): ReengageBatch[] => state.batches
 
+/**
+ * The access groups, with members from People: a person's role there is the only thing that puts them in a team,
+ * so the two screens cannot disagree. Custom teams saved by older versions are left out: sign-in has no way to give
+ * anyone their access.
+ */
 export function getTeams(): TeamRole[] {
-  const saved = state.teams
-  const list = saved?.length ? saved : DEFAULT_TEAMS
-  return list.map((t) => {
-    if (t.members.length > 0) return t
-    if (t.id === 'owners') return { ...t, members: MEMBERS.filter((m) => m.role === 'Owner').map((m) => m.name) }
-    if (t.id === 'managers') return { ...t, members: MEMBERS.filter((m) => m.role === 'Manager').map((m) => m.name) }
-    if (t.id === 'sales') return { ...t, members: MEMBERS.filter((m) => m.role === 'Salesperson').map((m) => m.name) }
-    return t
-  })
+  const ROLE = { owners: 'Owner', managers: 'Manager', sales: 'Salesperson', bdm: 'BDM' } as Record<string, string>
+  return DEFAULT_TEAMS.map((t) => (ROLE[t.id] ? { ...t, members: MEMBERS.filter((m) => m.role === ROLE[t.id]).map((m) => m.name) } : t))
 }
 
 const makeActivity = (entry: Omit<ActivityEntry, 'id' | 'at'>): ActivityEntry => ({
@@ -468,7 +553,8 @@ export function scheduleReengageBatch(
       summary: `Added to "${name}" (${occasion})`,
     })
   }
-  saveTasks([...TASKS, ...newTasks])
+  // The server takes at most 500 edits a save, so big segments go in chunks.
+  for (let i = 0; i < newTasks.length; i += 400) saveTasks([...TASKS, ...newTasks.slice(i, i + 400)])
   const batch: ReengageBatch = {
     id: `bat-${Date.now()}`,
     name,

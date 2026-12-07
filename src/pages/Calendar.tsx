@@ -1,8 +1,9 @@
 import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Route } from '../components/Shell'
-import { Card, PageHead, Segmented, Select } from '../components/ui'
-import { LEADS, SALESPEOPLE, TASKS, leadValues } from '../data/store'
+import { Card, PageHead, Segmented, Select, Toast } from '../components/ui'
+import { useCrm } from '../data/db'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, leadValues, saveTasks } from '../data/store'
 import {
   COLLECTIONS,
   SOURCES,
@@ -52,9 +53,6 @@ function minutesOf(t: Task) {
 /** Compact "11 AM" / "12:30 PM" — the month cells and the agenda rail drop ":00". */
 const shortTime = (t: Task) => timeOf(t).replace(':00', '')
 
-const CAMPAIGN_NAMES = leadValues('campaign')
-const AD_SETS = leadValues('adset')
-
 /** The coloured legend above the grid. Each entry switches one band of the
  *  calendar on or off; "New leads count" is the grey per-day total, not a task
  *  type, so it carries no `type`. */
@@ -67,24 +65,29 @@ const LAYERS: { id: string; label: string; dot: string; type?: TaskType }[] = [
   { id: 'leads', label: 'New leads count', dot: '#5B6676' },
 ]
 
-/** Per-day new-lead counts, keyed by local YYYY-MM-DD; days left out had none. */
-const NEW_LEADS = new Map<string, number>()
-for (const l of LEADS) {
-  const k = iso(new Date(l.created))
-  NEW_LEADS.set(k, (NEW_LEADS.get(k) ?? 0) + 1)
-}
-
 const MONTH_FMT = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' })
 const DAY_FULL_FMT = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })
 const WEEK_FMT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' })
 const DAY_FMT = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric' })
 const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
-/** Campaign, source and collection for a lead name, so the agenda rows and the
- *  filter row agree on which slice a task belongs to. */
-const LEAD_BY_NAME = new Map(LEADS.map((l) => [l.name, l]))
-
 export default function Calendar({ go }: { go: (r: Route) => void }) {
+  // Rebuilt on every CRM change, so leads added this session count and filter too.
+  const v = useCrm()
+  const { NEW_LEADS, byLead, CAMPAIGN_NAMES, AD_SETS } = useMemo(() => {
+    /** Per-day new-lead counts, keyed by local YYYY-MM-DD; days left out had none. */
+    const NEW_LEADS = new Map<string, number>()
+    for (const l of LEADS) {
+      const k = iso(new Date(l.created))
+      NEW_LEADS.set(k, (NEW_LEADS.get(k) ?? 0) + 1)
+    }
+    const ids = new Map(LEADS.map((l) => [l.id, l]))
+    const names = new Map(LEADS.map((l) => [l.name, l]))
+    /** The task's lead: by id, or by name for older tasks without one. */
+    const byLead = (t: Task) => (t.leadId ? ids.get(t.leadId) : undefined) ?? names.get(t.lead)
+    return { NEW_LEADS, byLead, CAMPAIGN_NAMES: leadValues('campaign'), AD_SETS: leadValues('adset') }
+  }, [v])
+  const [toast, setToast] = useState<string | null>(null)
   const [view, setView] = useState<'month' | 'week' | 'day'>('month')
   const [cursor, setCursor] = useState(TODAY)
   const [selected, setSelected] = useState(iso(TODAY))
@@ -98,12 +101,10 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
     rep: 'All',
     collection: 'All',
   })
-  /** Tasks dragged to another day: task id to YYYY-MM-DD. */
-  const [moved, setMoved] = useState<Record<string, string>>({})
   const [over, setOver] = useState<string | null>(null)
 
   const set = (k: keyof typeof f) => (v: string) => setF((p) => ({ ...p, [k]: v }))
-  const dayKey = (t: Task) => moved[t.id] ?? dateOf(t)
+  const dayKey = dateOf
   const showLeads = !off.leads
 
   /** Every task that passes the legend and the filter row. The lead-side
@@ -119,7 +120,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
       if (t.due === 'overdue') return false
       if (hidden.has(t.type)) return false
       if (f.rep !== 'All' && t.rep !== f.rep) return false
-      const l = LEAD_BY_NAME.get(t.lead)
+      const l = byLead(t)
       if (!l) return true
       return (
         (f.campaign === 'All' || l.campaign === f.campaign) &&
@@ -130,20 +131,20 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
         (f.collection === 'All' || l.collection === f.collection)
       )
     })
-  }, [f, off])
+  }, [f, off, v])
 
   /** Day key to that day's tasks, clock-ordered. */
   const byDay = useMemo(() => {
     const m = new Map<string, Task[]>()
     for (const t of items) {
-      const k = moved[t.id] ?? dateOf(t)
+      const k = dateOf(t)
       const list = m.get(k)
       if (list) list.push(t)
       else m.set(k, [t])
     }
     for (const list of m.values()) list.sort((a, b) => minutesOf(a) - minutesOf(b))
     return m
-  }, [items, moved])
+  }, [items])
 
   /** The six Monday-start weeks that cover the month on show, so the grid keeps
    *  one shape and the edge days of the neighbouring months fill in. */
@@ -164,7 +165,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
   const rangeItems = useMemo(() => {
     const keys = new Set(visibleDays.map(iso))
     return items.filter((t) => keys.has(dayKey(t)))
-  }, [items, visibleDays, moved])
+  }, [items, visibleDays])
 
   const agenda = byDay.get(selected) ?? []
   const selDate = new Date(`${selected}T00:00:00`)
@@ -182,7 +183,11 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
     e.preventDefault()
     const id = e.dataTransfer.getData('text/plain')
     setOver(null)
-    if (id) setMoved((p) => ({ ...p, [id]: key }))
+    const t = TASKS.find((x) => x.id === id)
+    if (!t || dateOf(t) === key) return
+    // Saved like any reschedule, so it stays put after a refresh and shows on every device.
+    const err = saveTasks(TASKS.map((x) => (x.id === id ? { ...x, date: key, at: x.at ?? '11:00' } : x)))
+    if (err) setToast(err)
   }
 
   const rangeLabel =
@@ -409,7 +414,12 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
                   </span>
                   <button
                     type="button"
-                    onClick={() => go('lead')}
+                    onClick={() => {
+                      const l = byLead(t)
+                      if (!l) return setToast(`${t.lead} is not in your leads.`)
+                      OPEN_LEAD.id = l.id
+                      go('lead')
+                    }}
                     className="w-fit cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] font-semibold text-ink"
                   >
                     {t.title}
@@ -436,6 +446,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
       <p className="m-0 text-xs text-ink-mute">
         {rangeItems.length} booked · {visits} store visits
       </p>
+      {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
     </>
   )
 }

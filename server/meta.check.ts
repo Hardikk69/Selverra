@@ -9,7 +9,7 @@ const alone: string[] = []
 let dropFirst = true
 globalThis.fetch = (async (url: string | URL, init?: { body: URLSearchParams }) => {
   // A plain GET: an item that failed with a 5xx inside the batch.
-  if (!init) return alone.push(String(url)), Response.json({ id: 'heavy, alone' })
+  if (!init?.body) return alone.push(String(url)), Response.json({ id: 'heavy, alone' })
   const batch = JSON.parse(init.body.get('batch')!) as { relative_url: string }[]
   sent.push({ url, batch })
   return Response.json(

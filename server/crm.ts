@@ -1,5 +1,5 @@
 // The CRM's own data: stage moves, owners, notes, call and visit log, purchases, leads added by
-// hand, tasks and settings. One KV key ('crm'), shared by the Worker and the Vite dev server.
+// hand, tasks and settings. One key ('crm') in Supabase's kv table, shared by the Worker and the Vite dev server.
 // The browser runs the same applyOps for an instant update, then the server runs it again with
 // the user's access checked and answers with the saved doc.
 //
@@ -10,18 +10,32 @@
 // ponytail: one JSON doc, read-modify-write. Two saves landing in the same instant can drop one;
 // fine for a store team of tens. Move to D1 or a Durable Object when that bites.
 import type { MetaData } from './meta.ts'
-import { psidOf } from './scope.ts'
+import { attribute, psidOf } from './scope.ts'
 
 type Row = Record<string, any>
 type Store = {
   get(key: string, type: 'json'): Promise<any>
   put(key: string, value: string): Promise<void>
 }
-type User = { name: string; role: string }
+/** team: a manager's salespeople (server/auth.ts), for the 'Their team' scope. */
+type User = { name: string; role: string; team?: string[] }
 
 export type Note = { at: string; who: string; text: string }
 export type LogEntry = { at: string; who: string; kind: string; text: string }
-export type Purchase = { items: string; weight: string; amount: number; bill: string; at?: string }
+export type Purchase = {
+  items: string
+  weight: string
+  amount: number
+  bill: string
+  at?: string
+  /** Where this specific purchase came from (e.g. Event, Walk-in, Reference, Repeat, or Meta/Ad). */
+  source?: string
+  /** Event id (Doc.events) if this purchase was driven by an event. */
+  eventId?: string
+  /** Who referred them for this purchase, if Reference. */
+  refBy?: string
+  by?: string
+}
 export type Visit = { confirmed?: boolean; arrived?: string; noShow?: boolean; consultant?: string; outcome?: string }
 export type Edit = {
   stage?: string
@@ -38,9 +52,18 @@ export type Edit = {
   visit?: Visit
   notes?: Note[]
   log?: LogEntry[]
+  /** Latest purchase (kept for backward compatibility). */
   purchase?: Purchase
+  /** Full list of purchases, oldest first, each with its own source/event attribution. */
+  purchases?: Purchase[]
   /** Contact details typed in by hand; name, phone and email override what Meta sent. */
   contact?: Contact
+  /** Regular, HNI or Ultra HNI. HNI and Ultra HNI leads are open to every BDM. */
+  category?: string
+  /** The event (Doc.events id) this lead came through: a guest, or someone a guest sent. */
+  event?: string
+  /** Who sent them, as typed. */
+  refBy?: string
 }
 export const CONTACT_FIELDS = ['name', 'phone', 'alt', 'email', 'city', 'birthday', 'anniversary', 'address'] as const
 export type Contact = Partial<Record<(typeof CONTACT_FIELDS)[number], string>>
@@ -74,10 +97,12 @@ export type Doc = {
   modules?: Row
   /** Backups, exports and imports, newest first. */
   history: Row[]
+  /** Events: date, host, expenses, check-ins, who it is shared with (src/pages/Events.tsx). */
+  events: Row[]
 }
 
 export type Op =
-  | { t: 'lead'; id: string; name?: string; patch: Pick<Edit, 'stage' | 'rep' | 'status' | 'collection' | 'purchase' | 'visitAt' | 'contact'> & { followDate?: string; outcome?: string } }
+  | { t: 'lead'; id: string; name?: string; patch: Pick<Edit, 'stage' | 'rep' | 'status' | 'collection' | 'purchase' | 'visitAt' | 'contact' | 'category' | 'event' | 'refBy'> & { followDate?: string; outcome?: string } }
   | { t: 'note'; id: string; text: string }
   | { t: 'call'; id: string; name?: string; outcome: Outcome; note?: string; visitAt?: string; followDate?: string }
   | { t: 'visit'; id: string; name?: string; state: 'confirmed' | 'arrived' | 'no-show' | 'left'; consultant?: string; note?: string }
@@ -87,6 +112,8 @@ export type Op =
   | { t: 'settings'; patch: Partial<Settings> }
   | { t: 'modules'; v: Row }
   | { t: 'history'; entry: Row }
+  | { t: 'event'; event: Row }
+  | { t: 'unevent'; id: string }
 
 export const OUTCOMES = ['No answer', 'Talked', 'Messaged', 'Visit booked', 'Call later', 'Not interested'] as const
 export type Outcome = (typeof OUTCOMES)[number]
@@ -97,7 +124,9 @@ export const AUTO_RULES: { group: string; rules: { id: string; title: string; su
     group: 'When a lead arrives',
     rules: [
       { id: 'assigned', title: 'New lead is assigned by rotation', sub: 'First message task, due in 15 minutes' },
+      { id: 'byCampaign', title: 'Lead comes from a campaign a salesperson has', sub: 'Assigned to them straight away, shared out when several have it' },
       { id: 'unassigned', title: 'Lead left unassigned', sub: 'Task for the manager to assign it, after the alert time in Lead assignment' },
+      { id: 'hni', title: 'Lead marked HNI or Ultra HNI', sub: 'Review task for the BDMs, unless a BDM marked it' },
     ],
   },
   {
@@ -134,6 +163,7 @@ const SALES_ACCESS: Access = {
   'tasks.open': true, 'tasks.scope': 'Only their own', 'tasks.own': true, 'tasks.assign': false, 'tasks.edit': true,
   'tasks.delete': false, 'tasks.rules': false,
   'sync.open': false, 'settings.open': false,
+  'events.open': false, 'events.edit': false,
 }
 export const DEFAULT_ACCESS: Record<string, Access> = {
   sales: SALES_ACCESS,
@@ -141,7 +171,11 @@ export const DEFAULT_ACCESS: Record<string, Access> = {
     ...Object.fromEntries(Object.entries(SALES_ACCESS).map(([k, v]) => [k, typeof v === 'string' ? 'Their team' : true])),
     'dashboard.spend': false,
     'sync.open': false,
+    // Managers see only the events shared with them, and only to read.
+    'events.edit': false,
   },
+  // A BDM qualifies HNI leads and hands them to a showroom salesperson, so they may assign.
+  bdm: { ...SALES_ACCESS, 'leads.import': true, 'leads.assign': true, 'events.open': true, 'events.edit': true },
   agency: {
     ...Object.fromEntries(Object.entries(SALES_ACCESS).map(([k, v]) => [k, typeof v === 'string' ? 'Everyone' : false])),
     'dashboard.open': true,
@@ -149,7 +183,35 @@ export const DEFAULT_ACCESS: Record<string, Access> = {
     'campaigns.open': true,
   },
 }
-export const groupOf = (role: string) => (role === 'manager' ? 'managers' : role === 'sales' ? 'sales' : role === 'agency' ? 'agency' : 'owners')
+export const groupOf = (role: string) =>
+  role === 'manager' ? 'managers' : role === 'sales' ? 'sales' : role === 'agency' ? 'agency' : role === 'bdm' ? 'bdm' : 'owners'
+
+export const CATEGORIES = ['Regular', 'HNI', 'Ultra HNI'] as const
+export const purchasesOf = (e?: Edit): Purchase[] => (e?.purchases?.length ? e.purchases : e?.purchase ? [e.purchase] : [])
+/**
+ * A purchase the lead's own source (its campaign or channel) earned: not put down to an event, a referrer,
+ * a walk-in or a repeat visit. Older purchases saved before sources existed count for the lead's source.
+ */
+export const fromLeadSource = (p: Purchase, leadSource: string) => !p.eventId && (!p.source || p.source === leadSource)
+/** HNI and Ultra HNI leads: a BDM sees and works them whoever they are assigned to. */
+export const isHni = (doc: Doc, id: string) => doc.leads[id]?.category === 'HNI' || doc.leads[id]?.category === 'Ultra HNI'
+/** A manager's own people: themselves, their salespeople, and nobody yet (so they can hand new leads out). */
+const inTeam = (user: User, rep: string) => user.role === 'manager' && !!user.team && (rep === 'Unassigned' || user.team.includes(rep))
+/** Leads this user sees when their scope is 'Only their own' or 'Their team': their own, plus HNI for a BDM, plus their team's for a manager. */
+const ownLead = (doc: Doc, user: User) => (id: string) => {
+  const rep = repOf(doc, id)
+  return rep === user.name || (user.role === 'bdm' && isHni(doc, id)) || inTeam(user, rep)
+}
+/** Tasks for every BDM, such as reviewing a lead someone marked HNI. */
+export const BDM_DESK = 'BDM'
+/**
+ * A task this user sees on 'Only their own': their own; for a BDM also the BDM desk's.
+ * A salesperson's calls and visits on an HNI lead stay theirs: the BDM sees the lead, not its sales tasks.
+ */
+const ownTask = (user: User) => (t: Row) => t.rep === user.name || (user.role === 'bdm' && t.rep === BDM_DESK) || inTeam(user, t.rep)
+/** Owner and BDMs see every event; a manager only the ones shared with them; nobody else any. */
+export const seesEvent = (user: User, ev: Row) =>
+  user.role === 'owner' || user.role === 'bdm' || (user.role === 'manager' && (ev.sharedWith ?? []).includes(user.name))
 
 /** What a user may do. The owner may do everything; scopes answer 'Everyone'. */
 export function can(user: User, key: string, s: Settings): boolean | string {
@@ -157,7 +219,11 @@ export function can(user: User, key: string, s: Settings): boolean | string {
   const g = groupOf(user.role)
   return s.access[g]?.[key] ?? DEFAULT_ACCESS[g]?.[key] ?? false
 }
-const ownOnly = (user: User, section: string, s: Settings) => can(user, `${section}.scope`, s) === 'Only their own'
+/** Cut to their own (or, for a manager, their team's) records? 'Their team' means everyone for anyone without a team list. */
+const ownOnly = (user: User, section: string, s: Settings) => {
+  const v = can(user, `${section}.scope`, s)
+  return v === 'Only their own' || (v === 'Their team' && user.role === 'manager' && !!user.team)
+}
 
 /** +91 98250 12345 → +91 98•••••45 */
 export const maskPhone = (p: string) => (/\d{6}/.test(p.replace(/\D/g, '')) ? p.slice(0, 6) + p.slice(6, -2).replace(/\d/g, '•') + p.slice(-2) : p)
@@ -176,6 +242,7 @@ export function freshDoc(now = new Date()): Doc {
       sheet: { url: '', auto: false, parts: {}, layout: 'all', last: '' },
     },
     history: [],
+    events: [],
   }
 }
 
@@ -217,7 +284,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
   const at = now.toISOString()
   const s = doc.settings
   const staff = user.role === 'owner' || user.role === 'manager'
-  const mine = (id: string) => staff || repOf(doc, id) === user.name
+  const mine = (id: string) => staff || ownLead(doc, user)(id)
   const edit = (id: string) => (doc.leads[id] ??= {})
   const log = (id: string, kind: string, text: string) => {
     const e = edit(id)
@@ -272,7 +339,13 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
   for (const op of ops) {
     if (op.t === 'lead') {
       const { patch } = op
-      if (!mine(op.id)) return 'You can only change your own leads.'
+      // Tagging a lead to an event (guest list upload) is an events right, whoever the lead belongs to.
+      const tagOnly = Object.keys(patch).every((k) => k === 'event') && can(user, 'events.edit', s) === true
+      if (!mine(op.id) && !tagOnly) return 'You can only change your own leads.'
+      if ((patch.category !== undefined || patch.refBy !== undefined || (patch.event !== undefined && !tagOnly)) && !can(user, 'leads.edit', s))
+        return 'You are not allowed to edit leads.'
+      if (patch.category !== undefined && patch.category && !(CATEGORIES as readonly string[]).includes(patch.category)) return 'Pick Regular, HNI or Ultra HNI.'
+      if (patch.event && !doc.events.some((x) => x.id === patch.event)) return 'That event no longer exists.'
       if (patch.rep !== undefined && !can(user, 'leads.assign', s)) return 'You are not allowed to assign leads.'
       if ((patch.status !== undefined || patch.collection !== undefined) && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
       if (patch.stage !== undefined && !can(user, 'leads.stage', s)) return 'You are not allowed to change stages.'
@@ -285,10 +358,31 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         e.rep = clip(patch.rep, 100)
         e.assignedAt = at
         e.auto = false
-        for (const t of doc.tasks) if (t.leadId === op.id && !t.done) t.rep = e.rep
+        for (const t of doc.tasks)
+          if (t.leadId !== op.id || t.done) continue
+          // The "Assign X" alert is done once X has someone; the lead's other tasks follow it.
+          else if (t.id === `unassigned-${op.id}`) t.done = true
+          else if (t.rep !== BDM_DESK) t.rep = e.rep
         log(op.id, 'assign', `Assigned to ${e.rep}`)
       }
       if (patch.status !== undefined) e.status = clip(patch.status, 20)
+      if (patch.category !== undefined && patch.category !== e.category) {
+        const wasHni = isHni(doc, op.id)
+        e.category = patch.category || undefined
+        log(op.id, 'edit', `Category: ${patch.category || 'Regular'}`)
+        // Someone outside the BDM team spotted an HNI: put it in front of the BDMs.
+        if (!wasHni && isHni(doc, op.id) && user.role !== 'bdm' && s.auto.hni !== false)
+          doc.tasks.push({
+            id: `hni-${op.id}-${now.getTime().toString(36)}`, type: 'Other', title: `Review ${patch.category} lead: ${name}`, lead: name, leadId: op.id,
+            context: `Marked ${patch.category} by ${user.name} · with ${repOf(doc, op.id)}`, rep: BDM_DESK, done: false,
+            date: localDay(now), at: localHM(now), urgent: true, auto: 'hni',
+          })
+      }
+      if (patch.event !== undefined && patch.event !== e.event) {
+        e.event = patch.event || undefined
+        log(op.id, 'edit', patch.event ? `Came through event: ${doc.events.find((x) => x.id === patch.event)?.name}` : 'Removed from event')
+      }
+      if (patch.refBy !== undefined) e.refBy = clip(patch.refBy.trim(), 100) || undefined
       if (patch.collection !== undefined) e.collection = clip(patch.collection, 60)
       if (patch.contact) {
         // An empty value clears the field, so Meta's original shows again.
@@ -307,8 +401,24 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         const p = patch.purchase
         const amount = Number(p.amount)
         if (!clip(p.items).trim() || !(amount > 0)) return 'Enter what they bought and the amount.'
-        e.purchase = { items: clip(p.items, 300), weight: clip(p.weight, 40), amount, bill: clip(p.bill, 60), at }
-        log(op.id, 'purchase', `Bought ${e.purchase.items} for ₹${amount.toLocaleString('en-IN')}${e.purchase.bill ? ` · bill ${e.purchase.bill}` : ''}`)
+        // The lead's own event is always valid (deleting an event untags its leads); a salesperson's copy has no events list.
+        if (p.eventId && p.eventId !== e.event && !doc.events.some((x) => x.id === p.eventId)) return 'That event no longer exists.'
+        const next: Purchase = {
+          items: clip(p.items, 300),
+          weight: clip(p.weight, 40),
+          amount,
+          bill: clip(p.bill, 60),
+          at,
+          ...(p.source ? { source: clip(p.source, 60) } : {}),
+          ...(p.eventId ? { eventId: clip(p.eventId, 80) } : {}),
+          ...(p.refBy?.trim() ? { refBy: clip(p.refBy.trim(), 100) } : {}),
+          by: user.name,
+        }
+        e.purchases = [...purchasesOf(e), next]
+        e.purchase = next
+        const evName = next.eventId ? doc.events.find((x) => x.id === next.eventId)?.name : undefined
+        const via = evName ? ` via ${evName}` : next.source ? ` (${next.source})` : ''
+        log(op.id, 'purchase', `Bought ${next.items} for ₹${amount.toLocaleString('en-IN')}${via}${next.bill ? ` · bill ${next.bill}` : ''}`)
       }
       if (patch.stage !== undefined) {
         const err = setStage(op.id, name, patch.stage, { visitAt: patch.visitAt, followDate: patch.followDate })
@@ -400,8 +510,9 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       const i = doc.tasks.findIndex((x) => x.id === t.id)
       const was = i >= 0 ? doc.tasks[i] : null
       if (!staff) {
-        if (was && was.rep !== user.name) return 'You can only change your own tasks.'
-        if (t.rep !== user.name && !can(user, 'tasks.assign', s)) return 'You are not allowed to give tasks to others.'
+        if (was && !ownTask(user)(was)) return 'You can only change your own tasks.'
+        // Ticking off a task on a shared HNI lead keeps its owner; only a change of owner needs assign rights.
+        if (t.rep !== user.name && t.rep !== was?.rep && !can(user, 'tasks.assign', s)) return 'You are not allowed to give tasks to others.'
         if (!was && !can(user, 'tasks.own', s)) return 'You are not allowed to add tasks.'
         if (was && (was.date !== t.date || was.at !== t.at || was.title !== t.title) && !can(user, 'tasks.edit', s))
           return 'You are not allowed to reschedule tasks.'
@@ -412,7 +523,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
     } else if (op.t === 'untask') {
       const t = doc.tasks.find((x) => x.id === op.id)
       if (!t) continue
-      if (!staff && (t.rep !== user.name || !can(user, 'tasks.delete', s))) return 'You are not allowed to delete this task.'
+      if (!staff && (!ownTask(user)(t) || !can(user, 'tasks.delete', s))) return 'You are not allowed to delete this task.'
       doc.tasks = doc.tasks.filter((x) => x.id !== op.id)
     } else if (op.t === 'settings') {
       const p = op.patch
@@ -429,9 +540,41 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       if (p.sheet) s.sheet = { ...s.sheet, ...p.sheet }
     } else if (op.t === 'modules') {
       const v = op.v ?? {}
-      doc.modules = staff ? v : mergeModules(doc.modules ?? {}, v, (id) => repOf(doc, id) === user.name)
+      // Anyone who sees only some leads sends only those leads' entries: keep everyone else's.
+      doc.modules = user.role === 'owner' || (staff && !ownOnly(user, 'leads', s)) ? v : mergeModules(doc.modules ?? {}, v, ownLead(doc, user))
     } else if (op.t === 'history') {
       doc.history = [{ ...op.entry, at, by: user.name }, ...doc.history].slice(0, 100)
+    } else if (op.t === 'event') {
+      if (can(user, 'events.edit', s) !== true) return 'You are not allowed to change events.'
+      const v = op.event ?? {}
+      if (typeof v.id !== 'string' || !v.id) return 'That event has no id.'
+      if (!clip(v.name, 120).trim()) return 'Give the event a name.'
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v.date))) return 'Pick the event date.'
+      const list = (x: unknown, n: number) => (Array.isArray(x) ? x.filter((y) => typeof y === 'string').slice(0, n) : [])
+      const money = (x: unknown) => Math.max(0, Math.round(Number(x) || 0))
+      const i = doc.events.findIndex((x) => x.id === v.id)
+      const clean = {
+        id: v.id,
+        name: clip(v.name, 120).trim(),
+        date: v.date,
+        host: clip(v.host, 120),
+        venue: clip(v.venue, 200),
+        notes: clip(v.notes, 2000),
+        sharedWith: list(v.sharedWith, 50),
+        came: list(v.came, 5000),
+        walkIns: money(v.walkIns),
+        expenses: (Array.isArray(v.expenses) ? v.expenses : []).slice(0, 30).map((x: Row) => ({
+          label: clip(x?.label, 60), on: !!x?.on, amount: money(x?.amount), note: clip(x?.note, 200),
+        })),
+        by: i >= 0 ? doc.events[i].by : user.name,
+        at: i >= 0 ? doc.events[i].at : at,
+      }
+      if (i >= 0) doc.events[i] = clean
+      else doc.events.unshift(clean)
+    } else if (op.t === 'unevent') {
+      if (can(user, 'events.edit', s) !== true) return 'You are not allowed to change events.'
+      doc.events = doc.events.filter((x) => x.id !== op.id)
+      for (const e of Object.values(doc.leads)) if (e.event === op.id) delete e.event
     }
   }
   // Housekeeping: done tasks older than 60 days go.
@@ -443,7 +586,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
 /** A salesperson's modules save: their own leads' entries from them, everyone else's kept as stored. */
 function mergeModules(stored: Row, mine: Row, own: (leadId: string) => boolean): Row {
   const out: Row = { ...stored, catalogue: mine.catalogue ?? stored.catalogue, batches: stored.batches }
-  for (const k of ['estimates', 'orders', 'activity'])
+  for (const k of ['estimates', 'orders', 'activity', 'services'])
     out[k] = [...(stored[k] ?? []).filter((x: Row) => !own(x.leadId)), ...(mine[k] ?? []).filter((x: Row) => own(x.leadId))]
   const keep = Object.entries(stored.profiles ?? {}).filter(([id]) => !own(id))
   const add = Object.entries(mine.profiles ?? {}).filter(([id]) => own(id))
@@ -457,7 +600,7 @@ export function viewDoc(doc: Doc, user: User): Doc {
   const s = doc.settings
   const leadsOwn = ownOnly(user, 'leads', s)
   const tasksOwn = ownOnly(user, 'tasks', s) && ownOnly(user, 'calendar', s)
-  const own = (id: string) => repOf(doc, id) === user.name
+  const own = ownLead(doc, user)
   const mask = !can(user, 'leads.phone', s)
   const m = doc.modules ?? {}
   return {
@@ -472,10 +615,12 @@ export function viewDoc(doc: Doc, user: User): Doc {
         }),
     ),
     added: (leadsOwn ? doc.added.filter((l) => own(l.id)) : doc.added).map((l) => (mask && l.phone ? { ...l, phone: maskPhone(l.phone) } : l)),
-    tasks: tasksOwn ? doc.tasks.filter((t) => t.rep === user.name) : doc.tasks,
-    modules: leadsOwn && doc.modules ? mergeModules({}, m, own) : doc.modules,
+    tasks: tasksOwn ? doc.tasks.filter(ownTask(user)) : doc.tasks,
+    // Shared settings (pipeline, collections, gold rates) stay; per-lead lists are cut to their own leads.
+    modules: leadsOwn && doc.modules ? { ...m, ...mergeModules({}, m, own) } : doc.modules,
     settings: { ...s, sheet: { ...s.sheet, url: s.sheet.url ? 'set' : '' } },
     history: [],
+    events: doc.events.filter((ev) => seesEvent(user, ev)),
   }
 }
 
@@ -485,7 +630,7 @@ export function scopeCrm(m: MetaData, user: User, doc: Doc): MetaData {
   const s = doc.settings
   let { leads, social } = m
   if (ownOnly(user, 'leads', s)) {
-    const own = (id: string) => repOf(doc, id) === user.name
+    const own = ownLead(doc, user)
     leads = leads.filter((l) => own(l.id))
     const psids = new Set(leads.map(psidOf).filter(Boolean))
     social = social.filter((x) => own(`${x.source}|${x.id}`) || (x.psid && psids.has(x.psid)))
@@ -500,27 +645,34 @@ export function scopeCrm(m: MetaData, user: User, doc: Doc): MetaData {
 
 // ---- Auto-assign ----
 
-/** Every lead id with its name and arrival time: Meta form leads, unfolded chats and comments, and added leads. */
+/** Every lead id with its name, arrival time and campaign id: Meta form leads, unfolded chats and comments, and added leads. */
 function leadList(doc: Doc, m?: MetaData | null) {
-  const out = new Map<string, { id: string; name: string; created: string }>()
+  const out = new Map<string, { id: string; name: string; created: string; campaignId?: string }>()
+  const byName = (name?: string) => (name ? m?.campaigns.find((c) => c.name === name)?.id : undefined)
   if (m) {
     const field = (l: Row, k: string) => (l.field_data as Row[] | undefined)?.find((f) => f.name === k)?.values?.[0] ?? ''
     for (const l of m.leads)
-      out.set(l.id, { id: l.id, name: field(l, 'full_name') || `${field(l, 'first_name')} ${field(l, 'last_name')}`.trim() || 'New lead', created: l.created_time })
+      out.set(l.id, {
+        id: l.id, name: field(l, 'full_name') || `${field(l, 'first_name')} ${field(l, 'last_name')}`.trim() || 'New lead', created: l.created_time,
+        campaignId: m.adsets.find((x) => x.id === l.adset_id)?.campaign_id ?? byName(l.campaign_name),
+      })
     const psids = new Set(m.leads.map(psidOf).filter(Boolean))
+    const from = attribute(m)
     for (const x of m.social)
-      if (!(x.psid && psids.has(x.psid))) out.set(`${x.source}|${x.id}`, { id: `${x.source}|${x.id}`, name: x.name, created: x.created_time })
+      if (!(x.psid && psids.has(x.psid))) out.set(`${x.source}|${x.id}`, { id: `${x.source}|${x.id}`, name: x.name, created: x.created_time, campaignId: from(x).campaignId })
   }
-  for (const l of doc.added) out.set(l.id, { id: l.id, name: l.name, created: l.created })
+  for (const l of doc.added) out.set(l.id, { id: l.id, name: l.name, created: l.created, campaignId: byName(l.campaign) })
   return [...out.values()]
 }
 
 /**
+ * Give each unassigned lead from a campaign to the salesperson who has that campaign (the one with
+ * the fewest leads today when several share it, skipping anyone switched off in Lead assignment).
  * Round-robin new leads to active salespeople who are switched on and under their daily cap;
  * reassign rotation leads nobody contacted in time; raise a manager task for leads left unassigned.
  * Returns true when it changed the doc.
  */
-export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { name: string; role: string; active: boolean }[], now = new Date()): boolean {
+export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { name: string; role: string; active: boolean; campaigns?: string[] }[], now = new Date()): boolean {
   const a = doc.settings.assign
   const reps = staff.filter((x) => x.active && x.role === 'sales').map((x) => x.name)
   const manager = staff.find((x) => x.active && x.role === 'manager')?.name ?? 'Unassigned'
@@ -543,7 +695,27 @@ export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { na
   }
   const sys = { name: 'Auto-assign', role: 'owner' }
   let changed = false
-  const fresh = leadList(doc, m)
+  const all = leadList(doc, m)
+  // By campaign: whatever the method, at any hour, and for older leads too once the campaign is given out.
+  // ponytail: ignores daily caps, since the manager chose who owns the campaign.
+  const holders = (c?: string) =>
+    c ? staff.filter((x) => x.active && x.role === 'sales' && (a.pool[x.name]?.on ?? true) && x.campaigns?.includes(c)).map((x) => x.name) : []
+  if (doc.settings.auto.byCampaign !== false)
+    for (const l of all) {
+      const who = holders(l.campaignId)
+      if (!who.length || repOf(doc, l.id) !== 'Unassigned') continue
+      const r = who.reduce((x, y) => ((got[y] ?? 0) < (got[x] ?? 0) ? y : x))
+      got[r] = (got[r] ?? 0) + 1
+      applyOps(doc, [{ t: 'lead', id: l.id, name: l.name, patch: { rep: r } }], sys, now)
+      doc.leads[l.id].log!.at(-1)!.text = `Assigned to ${r}: their campaign`
+      if (l.created >= a.since && stageOf(doc, l.id) === 'New lead' && doc.settings.auto.assigned !== false && !doc.tasks.some((t) => t.id === `assigned-${l.id}`))
+        doc.tasks.push({
+          id: `assigned-${l.id}`, type: 'Message', title: `First message to ${l.name}`, lead: l.name, leadId: l.id,
+          context: 'New lead · reply within 15 minutes', rep: r, done: false, date: today, at: localHM(new Date(now.getTime() + 15 * 60e3)), auto: 'assigned',
+        })
+      changed = true
+    }
+  const fresh = all
     .filter((l) => l.created >= a.since)
     .sort((x, y) => x.created.localeCompare(y.created))
   for (const l of fresh) {
@@ -594,7 +766,7 @@ export const loadDoc = async (store: Store) => fillDoc(await store.get('crm', 'j
 const saveDoc = (store: Store, doc: Doc) => store.put('crm', JSON.stringify(doc))
 
 /** Auto-assign pass, for the cron and for each page load. */
-export async function tick(store: Store, m: MetaData | null | undefined, staff: { name: string; role: string; active: boolean }[]) {
+export async function tick(store: Store, m: MetaData | null | undefined, staff: { name: string; role: string; active: boolean; campaigns?: string[] }[]) {
   const doc = await loadDoc(store)
   if (autoAssign(doc, m, staff)) await saveDoc(store, doc)
   return doc
@@ -606,7 +778,7 @@ export async function handleCrm(
   user: User,
   store: Store,
   meta: () => Promise<MetaData | null | undefined>,
-  staff: () => Promise<{ name: string; role: string; active: boolean }[]>,
+  staff: () => Promise<{ name: string; role: string; active: boolean; campaigns?: string[] }[]>,
 ): Promise<Response | null> {
   const { pathname } = new URL(req.url)
   if (pathname === '/api/crm' && req.method === 'GET') {
@@ -624,20 +796,110 @@ export async function handleCrm(
   }
   if (pathname === '/api/sheet' && req.method === 'POST') {
     if (user.role !== 'owner') return json(403, { error: 'Only the owner can run the backup.' })
-    const doc = await loadDoc(store)
-    const url = doc.settings.sheet.url
-    // Only Apps Script web apps: the server will not fetch any other address.
-    if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url)) return json(400, { error: 'Add the Apps Script web app URL first.' })
+    if (!SHEET_URL.test((await loadDoc(store)).settings.sheet.url)) return json(400, { error: 'Add the Apps Script web app URL first.' })
     const tabs: Record<string, unknown[]> | undefined = await req.json().then((b) => b?.tabs, () => undefined)
     if (!tabs || typeof tabs !== 'object') return json(400, { error: 'Send {tabs: {name: rows}}.' })
-    const res = await fetch(url, { method: 'POST', body: JSON.stringify({ tabs }), headers: { 'Content-Type': 'application/json' } }).catch((e) => e as Error)
-    const ok = res instanceof Response && res.ok && (await res.json().catch(() => ({}))).ok === true
-    const fresh = await loadDoc(store)
-    const rows = Object.values(tabs).reduce((n, t) => n + Math.max(0, (t?.length ?? 0) - 1), 0)
-    fresh.history = [{ what: 'Google Sheet backup', detail: ok ? `${rows} rows copied` : 'The sheet did not answer', ok, at: new Date().toISOString(), by: user.name }, ...fresh.history].slice(0, 100)
-    if (ok) fresh.settings.sheet.last = new Date().toISOString()
-    await saveDoc(store, fresh)
-    return ok ? json(200, viewDoc(fresh, user)) : json(502, { error: 'The Google Sheet did not accept the backup. Check the web app URL and that it is deployed for "Anyone".' })
+    const fresh = await postSheet(store, tabs, user.name)
+    return fresh ? json(200, viewDoc(fresh, user)) : json(502, { error: 'The Google Sheet did not accept the backup. Check the web app URL and that it is deployed for "Anyone".' })
   }
   return null
+}
+
+// ---- Google Sheet backup ----
+
+/** Only Apps Script web apps: the server will not fetch any other address. */
+const SHEET_URL = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/
+
+/** Sends tabs to the sheet and logs it in the history. Returns the saved doc, or null when the sheet refused. */
+async function postSheet(store: Store, tabs: Record<string, unknown[]>, by: string): Promise<Doc | null> {
+  const url = (await loadDoc(store)).settings.sheet.url
+  if (!SHEET_URL.test(url)) return null
+  const res = await fetch(url, { method: 'POST', body: JSON.stringify({ tabs }), headers: { 'Content-Type': 'application/json' } }).catch((e) => e as Error)
+  const ok = res instanceof Response && res.ok && (await res.json().catch(() => ({}))).ok === true
+  const fresh = await loadDoc(store)
+  const rows = Object.values(tabs).reduce((n, t) => n + Math.max(0, (t?.length ?? 0) - 1), 0)
+  fresh.history = [{ what: 'Google Sheet backup', detail: ok ? `${rows} rows copied` : 'The sheet did not answer', ok, at: new Date().toISOString(), by }, ...fresh.history].slice(0, 100)
+  if (ok) fresh.settings.sheet.last = new Date().toISOString()
+  await saveDoc(store, fresh)
+  return ok ? fresh : null
+}
+
+/**
+ * The sheet's tabs built on the server, for the nightly backup: leads, purchases, tasks, store visits
+ * and activity, per the parts and layout chosen in Sync Data. The Campaigns tab (Meta spend and sales
+ * per campaign) comes only from a backup run in the browser.
+ */
+export function sheetTabs(doc: Doc, m?: MetaData | null): Record<string, unknown[][]> {
+  const sh = doc.settings.sheet
+  const on = (id: string) => sh.parts[id] ?? id !== 'activity'
+  // Sheet tab names: at most 100 characters, none of [ ] * ? / \ :
+  const tab = (s: string) => String(s ?? '').replace(/[[\]*?/\\:]/g, ' ').slice(0, 90).trim() || 'Leads'
+  const fromMeta = new Map((m?.leads ?? []).map((l) => [l.id as string, l as Row]))
+  const added = new Map(doc.added.map((l) => [l.id as string, l]))
+  const field = (l: Row | undefined, ...k: string[]) => (l?.field_data as Row[] | undefined)?.find((f) => k.includes(f.name))?.values?.[0] ?? ''
+  const leads = new Map(
+    leadList(doc, m).map((x) => {
+      const e = doc.leads[x.id] ?? {}
+      const ml = fromMeta.get(x.id)
+      const a = added.get(x.id)
+      return [x.id, {
+        name: e.contact?.name || x.name,
+        phone: e.contact?.phone || a?.phone || field(ml, 'phone_number', 'phone'),
+        email: e.contact?.email || a?.email || field(ml, 'email', 'work_email'),
+        campaign: a?.campaign || ml?.campaign_name || '',
+        source: a?.source || (ml ? 'Meta form' : x.id.split('|')[0]),
+        created: x.created?.slice(0, 10) ?? '',
+        stage: stageOf(doc, x.id),
+        rep: repOf(doc, x.id),
+        category: e.category ?? '',
+      }]
+    }),
+  )
+  const who = (id: string) => leads.get(id) ?? { name: doc.leads[id]?.contact?.name || id, phone: '', campaign: '', rep: repOf(doc, id) }
+  const tabs: Record<string, unknown[][]> = {}
+  if (on('leads'))
+    for (const l of leads.values())
+      (tabs[tab(sh.layout === 'campaign' ? l.campaign : sh.layout === 'rep' ? l.rep : 'Leads')] ??= [
+        ['Name', 'Phone', 'Email', 'Campaign', 'Source', 'Arrived', 'Stage', 'Salesperson', 'Category'],
+      ]).push([l.name, l.phone, l.email, l.campaign, l.source, l.created, l.stage, l.rep, l.category])
+  const edits = Object.entries(doc.leads)
+  if (on('purchases'))
+    tabs.Purchases = [
+      ['Lead', 'Phone', 'Campaign', 'Salesperson', 'Items', 'Weight', 'Amount (₹)', 'Bill no.', 'Date', 'Source'],
+      ...edits.flatMap(([id, e]) => purchasesOf(e).map((p) => {
+        const l = who(id)
+        return [l.name, l.phone, l.campaign, l.rep, p.items, p.weight, p.amount, p.bill, p.at?.slice(0, 10) ?? '', p.source ?? '']
+      })),
+    ]
+  if (on('tasks'))
+    tabs.Tasks = [['Date', 'Time', 'Type', 'Task', 'Lead', 'For', 'Done'], ...doc.tasks.map((t) => [t.date ?? '', t.at ?? '', t.type, t.title, t.lead, t.rep, t.done ? 'Yes' : 'No'])]
+  if (on('calendar'))
+    tabs['Store visits'] = [
+      ['Visit', 'Lead', 'Salesperson', 'Confirmed', 'Came', 'Consultant', 'Outcome'],
+      ...edits.filter(([, e]) => e.visitAt).map(([id, e]) => [
+        e.visitAt!.replace('T', ' '), who(id).name, who(id).rep, e.visit?.confirmed ? 'Yes' : 'No',
+        e.visit?.arrived ? 'Yes' : e.visit?.noShow ? 'No-show' : '', e.visit?.consultant ?? '', e.visit?.outcome ?? (purchasesOf(e).length ? 'Bought' : ''),
+      ]),
+    ]
+  if (on('activity'))
+    tabs.Activity = [
+      ['When', 'Lead', 'Who', 'What'],
+      ...edits.flatMap(([id, e]) => (e.log ?? []).map((x) => [x.at.replace('T', ' ').slice(0, 16), who(id).name, x.who, x.text])),
+    ]
+  return tabs
+}
+
+/**
+ * The Worker cron calls this every 10 minutes: from 10 pm store time, once a day, it backs up to the
+ * Google Sheet when automatic backup is on, with nobody signed in. Skipped if a backup ran in the last 2 hours.
+ */
+export async function nightlySheet(store: Store, m: MetaData | null | undefined, now = new Date()) {
+  const doc = await loadDoc(store)
+  const sh = doc.settings.sheet
+  const today = localDay(now)
+  if (!sh.auto || !SHEET_URL.test(sh.url) || local(now).slice(11, 13) < '22') return
+  if ((await store.get('sheet.nightly', 'json')) === today || now.getTime() - new Date(sh.last || 0).getTime() < 2 * 3600e3) return
+  // One try a night: a sheet that refuses is logged once in the history, not every 10 minutes.
+  await store.put('sheet.nightly', JSON.stringify(today))
+  await postSheet(store, sheetTabs(doc, m), 'Nightly backup')
 }

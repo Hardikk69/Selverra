@@ -8,8 +8,12 @@ export type User = {
   email: string
   phone: string
   role: Role
-  /** Meta campaign ids this person may see. Only the owner gets this field. */
+  /** Meta campaign ids this person may see. Sent to the owner, and to a manager for their own salespeople. */
   campaigns?: string[]
+  /** Salespeople: the manager they report to. Sent to the owner and to that manager only. */
+  managerId?: string
+  /** Managers, on their own session: the names of their salespeople. */
+  team?: string[]
   active: boolean
   mustChange: boolean
   createdAt: string
@@ -37,19 +41,25 @@ export const logout = () => call('/api/auth/logout', 'POST').finally(() => locat
 export const changePassword = (current: string, next: string) => call('/api/auth/password', 'POST', { current, next })
 
 export const listUsers = () => call<{ users: User[] }>('/api/users').then((b) => b.users)
-export type UserInput = { name: string; email: string; phone: string; role: Role; campaigns: string[]; password: string; active: boolean; mustChange: boolean }
+export type UserInput = { name: string; email: string; phone: string; role: Role; campaigns: string[]; managerId?: string; password: string; active: boolean; mustChange: boolean }
 export const createUser = (u: UserInput) => call<{ user: User }>('/api/users', 'POST', u).then((b) => b.user)
 export const updateUser = (id: string, patch: Partial<UserInput>) =>
   call<{ user: User }>(`/api/users/${id}`, 'PATCH', patch).then((b) => b.user)
 export const deleteUser = (id: string) => call(`/api/users/${id}`, 'DELETE')
 
-const ROLE_NAME = { owner: 'Owner', manager: 'Manager', sales: 'Salesperson' } as const
+const ROLE_NAME = { owner: 'Owner', manager: 'Manager', sales: 'Salesperson', bdm: 'BDM' } as const
 export const roleName = (r: Role) => ROLE_NAME[r]
 
-/** Put the staff list into MEMBERS and SALESPEOPLE, which the assign-to dropdowns read. */
-export function setMembers(users: { name: string; role: Role; active: boolean; email?: string }[]) {
-  MEMBERS.splice(0, MEMBERS.length, ...users.map((u) => ({ name: u.name, role: ROLE_NAME[u.role], team: '—', email: u.email ?? '', active: u.active })))
-  SALESPEOPLE.splice(0, SALESPEOPLE.length, ...users.filter((u) => u.role === 'sales' && u.active).map((u) => u.name))
+/**
+ * Put the staff list into MEMBERS and SALESPEOPLE, which the assign-to dropdowns read. A salesperson's team is
+ * their manager's name. A manager's SALESPEOPLE are their own team only.
+ */
+export function setMembers(users: { id?: string; name: string; role: Role; active: boolean; email?: string; managerId?: string }[]) {
+  const nameOf = (id?: string) => users.find((m) => m.id === id && m.role === 'manager')?.name ?? '—'
+  MEMBERS.splice(0, MEMBERS.length, ...users.map((u) => ({ name: u.name, role: ROLE_NAME[u.role], team: u.role === 'sales' ? nameOf(u.managerId) : '—', email: u.email ?? '', active: u.active })))
+  const me = SESSION.user
+  const mine = (u: { name: string }) => me?.role !== 'manager' || !me.team || me.team.includes(u.name)
+  SALESPEOPLE.splice(0, SALESPEOPLE.length, ...users.filter((u) => u.role === 'sales' && u.active && mine(u)).map((u) => u.name))
 }
 
 /** A temporary password: one of each kind up front so it passes any rule. Changed at first sign-in. */

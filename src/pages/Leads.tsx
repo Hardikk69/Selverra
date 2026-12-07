@@ -11,10 +11,11 @@ import {
 } from '../components/icons'
 import { AssignDialog, moveLead, StageDialog } from '../components/CrmDialogs'
 import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
-import { AiBadge, Avatar, Card, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
-import { can, DOC, samePerson, useCrm } from '../data/db'
+import { AiBadge, Avatar, Card, DayInput, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
+import { can, CATEGORIES, DOC, previewSees, samePerson, useCrm } from '../data/db'
 import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
-import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, leadValues, matchesFilters, type LeadFilters } from '../data/store'
+import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, isEventImport, leadValues, managerOf, managers, matchesFilters, waLink, type LeadFilters } from '../data/store'
+import { SESSION } from '../data/auth'
 import {
   COLLECTIONS,
   SOURCES,
@@ -77,7 +78,7 @@ function useFilters() {
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
-    return LEADS.filter((l) => searchHit(l, needle) && matchesFilters(l, f))
+    return LEADS.filter((l) => previewSees(l) && searchHit(l, needle) && matchesFilters(l, f))
   }, [f, q, v, rev, scored])
 
   const dirty = q !== '' || (Object.keys(f) as (keyof Filters)[]).some((k) => f[k] !== EMPTY[k])
@@ -111,12 +112,37 @@ function FilterBar({ bar }: { bar: Bar }) {
       </label>
       <Select wide label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
       <Select wide label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
-      <Select wide label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} onChange={set('rep')} />
-      <Select wide label="Date" value={f.date} options={['All time', 'This month', 'This week', 'Today']} onChange={set('date')} />
+      {SESSION.user!.role === 'owner' && managers().length ? (
+        <Select wide label="Manager" value={f.manager} options={['All', ...managers()]} onChange={set('manager')} />
+      ) : null}
+      <Select
+        wide
+        label="Salesperson"
+        value={f.rep}
+        options={['All', 'Unassigned', ...SALESPEOPLE.filter((r) => f.manager === 'All' || managerOf(r) === f.manager)]}
+        onChange={set('rep')}
+      />
+      <Select wide label="Date" value={f.date} options={['All time', 'This month', 'This week', 'Today', 'Custom range']} onChange={set('date')} />
+      {f.date === 'Custom range' ? (
+        <>
+          <DayInput label="From" value={f.from} max={f.to} onChange={set('from')} />
+          <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
+        </>
+      ) : null}
       <Select wide label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
       <Select wide label="Campaign" value={f.campaign} options={['All', ...CAMPAIGN_NAMES]} onChange={set('campaign')} />
       <Select wide label="Ad set" value={f.adset} options={['All', ...AD_SETS]} onChange={set('adset')} />
       <Select wide label="Source" value={f.source} options={['All', ...SOURCES]} onChange={set('source')} />
+      <Select wide label="Category" value={f.category} options={['All', ...CATEGORIES]} onChange={set('category')} />
+      {DOC.events.length ? (
+        <Select
+          wide
+          label="Event"
+          value={DOC.events.find((x) => x.id === f.event)?.name ?? 'All'}
+          options={['All', ...DOC.events.map((x) => x.name)]}
+          onChange={(v) => set('event')(DOC.events.find((x) => x.name === v)?.id ?? 'All')}
+        />
+      ) : null}
       <MultiSelect wide label="AI genuineness" value={f.ai} options={AI_LABELS} onChange={set('ai')} />
       <p className="m-0 flex min-h-10 flex-wrap items-center gap-x-3 text-[13px] text-ink-mute">
         <span>
@@ -151,7 +177,7 @@ function useLeadIO(go: (r: Route) => void, bar: Bar) {
   // The header Export starts from every lead (narrowed by the search box) with the page's filters preset, to change in the dialog.
   const exportFiltered = () => {
     const needle = bar.q.trim().toLowerCase()
-    const pool = LEADS.filter((l) => searchHit(l, needle))
+    const pool = LEADS.filter((l) => previewSees(l) && searchHit(l, needle))
     exportLeads(pool, needle ? `the ${pool.length} leads matching “${bar.q.trim()}”` : 'all leads', bar.f)
   }
   const btn =
@@ -279,7 +305,14 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
           {l.metaName && l.metaName !== l.name ? (
             <span className="text-xs text-ink-soft">Meta: {l.metaName}</span>
           ) : null}
-          <span className="text-xs text-ink-mute">{l.phone}</span>
+          <span className="text-xs text-ink-mute">
+            {l.phone}
+            {/\d{10}/.test(l.phone.replace(/\D/g, '')) ? (
+              <a href={waLink(l.phone)} target="_blank" rel="noreferrer" className="ml-1.5 font-semibold text-plum">
+                WhatsApp
+              </a>
+            ) : null}
+          </span>
           <AiBadge s={score} />
           <RepeatBadge l={l} />
         </div>
@@ -327,7 +360,10 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
         ) : (
           <span className="flex items-center gap-2 whitespace-nowrap">
             <Avatar initials={initials} bg={bg} />
-            {l.rep}
+            <span className="flex flex-col">
+              {l.rep}
+              {managerOf(l.rep) ? <span className="text-[11px] text-ink-mute">Manager: {managerOf(l.rep)}</span> : null}
+            </span>
           </span>
         )}
       </td>
@@ -513,7 +549,7 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
                   key={l.id}
                   l={l}
                   v={bar.v}
-                  score={SCORES[l.id]}
+                  score={isEventImport(l) ? undefined : SCORES[l.id]}
                   checked={!!picked[l.id]}
                   onToggle={toggle}
                   onOpen={openLead}
@@ -699,7 +735,7 @@ export function LeadsKanban({ go }: { go: (r: Route) => void }) {
                     key={k.id}
                     k={k}
                     v={bar.v}
-                    score={SCORES[k.id]}
+                    score={isEventImport(k) ? undefined : SCORES[k.id]}
                     onOpen={openLead}
                     onDragEnd={clearOver}
                   />

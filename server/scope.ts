@@ -1,8 +1,8 @@
 // Which part of the Meta pull each account may see. The owner sees everything; managers and
 // salespeople see only the campaigns the owner assigned them (Settings → People), with those
 // campaigns' ad sets, ads, form leads and DMs. Shared by the Worker, the Vite dev server and the browser.
-import type { MetaData, Social } from './meta'
-import type { Saved } from './score'
+import type { MetaData, Social } from './meta.ts'
+import type { Saved } from './score.ts'
 
 type Row = Record<string, any>
 
@@ -56,6 +56,10 @@ export function scopeMeta(m: MetaData, user: { role: string; campaigns?: string[
   const names = new Set(campaigns.map((c) => c.name))
   const adsets = m.adsets.filter((s) => ids.has(s.campaign_id))
   const setIds = new Set(adsets.map((s) => s.id))
+  const ads = m.ads.filter((a) => ids.has(a.campaign_id))
+  // A BDM works HNI leads from any campaign: every lead goes on to scopeCrm (server/crm.ts), which keeps
+  // their own and the HNI ones. Campaign numbers stay limited to their assigned campaigns.
+  if (user.role === 'bdm') return { ...m, campaigns, adsets, ads }
   const leads = m.leads.filter((l) => setIds.has(l.adset_id) || names.has(l.campaign_name))
   // A chat folded into a visible form lead comes along with it, whatever its own guess says.
   const psids = new Set(leads.map(psidOf).filter(Boolean))
@@ -66,7 +70,7 @@ export function scopeMeta(m: MetaData, user: { role: string; campaigns?: string[
     ...m,
     campaigns,
     adsets,
-    ads: m.ads.filter((a) => ids.has(a.campaign_id)),
+    ads,
     forms: m.forms.filter((f) => formNames.has(f.name)),
     leads,
     social,

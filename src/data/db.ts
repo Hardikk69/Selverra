@@ -2,13 +2,14 @@
 // save(ops) applies the edit here at once with the same applyOps the server runs, then posts it;
 // the server's answer (its saved doc) replaces ours, with any edits still in flight re-applied.
 import { useSyncExternalStore } from 'react'
-import { applyOps, can as canFor, fillDoc, type Doc, type Op } from '../../server/crm.ts'
+import { applyOps, can as canFor, fillDoc, fromLeadSource, purchasesOf, seesEvent, type Doc, type Op } from '../../server/crm.ts'
 import { SESSION } from './auth'
-import { AD_SETS, CAMPAIGNS, EXPORT_COLUMNS, LEADS, TASKS, VISITS, dayIso, leadBase, leadRow, phoneKey, taskWhen } from './store'
+import { loadMeta } from './meta'
+import { AD_SETS, CAMPAIGNS, EXPORT_COLUMNS, LEADS, TASKS, VISITS, dayIso, leadBase, leadRow, managerOf, phoneKey, taskWhen } from './store'
 import type { Lead, Stage, Task, Temp } from './types'
 
 export type { Op } from '../../server/crm.ts'
-export { AUTO_RULES, OUTCOMES, SCOPES, DEFAULT_ACCESS, groupOf } from '../../server/crm.ts'
+export { AUTO_RULES, OUTCOMES, SCOPES, DEFAULT_ACCESS, groupOf, CATEGORIES, purchasesOf, fromLeadSource } from '../../server/crm.ts'
 
 export let DOC: Doc = fillDoc(null)
 /** The last save the server refused, shown by App until the next save. */
@@ -32,6 +33,23 @@ export const useCrm = () =>
 
 /** What the signed-in user may do (Settings → Teams & access). */
 export const can = (key: string) => canFor(SESSION.user!, key, DOC.settings)
+/** The owner's "Preview as": the role and the person whose view the pages show. Empty role = the owner's own view. */
+export const PREVIEW = { role: '', name: '' }
+/** Would the previewed person see this lead? Always true outside a preview. */
+export const previewSees = (l: Lead) => {
+  if (!PREVIEW.role) return true
+  const scope = canAs(PREVIEW.role, 'leads.scope')
+  // A previewed manager sees their own, their salespeople's and unassigned leads, as the server gives a manager.
+  if (scope === 'Their team' && PREVIEW.role === 'manager' && PREVIEW.name)
+    return l.rep === PREVIEW.name || l.rep === 'Unassigned' || managerOf(l.rep) === PREVIEW.name
+  return (
+    scope !== 'Only their own' ||
+    l.rep === PREVIEW.name ||
+    (PREVIEW.role === 'bdm' && (l.category === 'HNI' || l.category === 'Ultra HNI'))
+  )
+}
+/** Would the previewed person see this event? */
+export const previewSeesEvent = (ev: Record<string, any>) => !PREVIEW.role || seesEvent(PREVIEW, ev)
 /** The same for a role: the owner's "Preview as" switch shows what that role would see. */
 export const canAs = (role: string, key: string) => canFor({ name: SESSION.user!.name, role }, key, DOC.settings)
 
@@ -76,6 +94,9 @@ function apply() {
       if (e.contact?.phone) l.phone = e.contact.phone
       if (e.contact?.email) l.email = e.contact.email
     }
+    l.category = e?.category
+    l.event = e?.event
+    l.refBy = e?.refBy
     const t = nextTask.get(l.id)
     if (t) {
       l.next = `${t.title} · ${t.due === 'today' ? `today ${t.time}` : t.time}`
@@ -99,7 +120,12 @@ function apply() {
       if (!match(l)) continue
       const e = DOC.leads[l.id]
       if (e?.visitAt) visits++
-      if (e?.purchase) (won++, (value += e.purchase.amount))
+      // Only what the campaign earned: event, referral, walk-in and repeat sales are credited elsewhere.
+      const ps = purchasesOf(e).filter((p) => fromLeadSource(p, l.source))
+      if (ps.length) {
+        won++
+        for (const p of ps) value += p.amount
+      }
     }
     return { visits, won, value }
   }
@@ -165,11 +191,29 @@ async function post(ops: Op[]) {
   bump()
 }
 
+/**
+ * For someone who sees only their own leads: the ids assigned to them in the doc. The server sends such a user
+ * only their own Meta leads, so when this changes (a manager assigned or took away a lead) the Meta leads are
+ * fetched again. Everyone else always gets every lead: empty.
+ */
+const ownKey = () => {
+  const u = SESSION.user!
+  const team = can('leads.scope') === 'Their team' && u.role === 'manager' ? u.team : undefined
+  if (can('leads.scope') !== 'Only their own' && !team) return ''
+  const hni = (c?: string) => u.role === 'bdm' && (c === 'HNI' || c === 'Ultra HNI')
+  const mine = (rep?: string) => rep === u.name || (!!team && (!rep || rep === 'Unassigned' || team.includes(rep)))
+  return Object.entries(DOC.leads).filter(([, e]) => mine(e.rep) || hni(e.category)).map(([id]) => id).sort().join()
+}
+let ownWas: string | null = null
+
 async function pull() {
   if (pending.length) return
   const r = await fetch('/api/crm').catch(() => null)
   if (!r?.ok || pending.length) return
   DOC = fillDoc(await r.json())
+  const key = ownKey()
+  if (ownWas !== null && key !== ownWas) await loadMeta().catch((e: Error) => console.error('Could not reload Meta leads:', e))
+  ownWas = key
   apply()
   bump()
 }
@@ -196,8 +240,10 @@ export async function loadCrm() {
   ]
   if (!ops.length || !save(ops)) for (const k of ['crm.addedLeads', 'crm.tasks', 'crm.modules.v1']) localStorage.removeItem(k)
   setInterval(() => document.visibilityState === 'visible' && void pull(), 60e3)
-  // ponytail: the automatic Sheet backup runs from the owner's open browser, hourly. Move it to the
-  // Worker cron (building the tabs server-side) if it must run with nobody signed in.
+  // Coming back to the tab refreshes at once, instead of waiting up to a minute.
+  document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && void pull())
+  // The automatic Sheet backup: hourly from the owner's open browser (with the Campaigns tab), and
+  // nightly from the Worker cron (server/crm.ts nightlySheet) with nobody signed in.
   if (SESSION.user!.role === 'owner')
     setInterval(() => {
       const sh = DOC.settings.sheet
@@ -261,9 +307,9 @@ export function backupTabs(): Record<string, unknown[][]> {
   if (partOn('purchases'))
     tabs.Purchases = [
       ['Lead', 'Phone', 'Campaign', 'Salesperson', 'Items', 'Weight', 'Amount (₹)', 'Bill no.', 'Date'],
-      ...edits.filter(([, e]) => e.purchase).map(([id, e]) => {
+      ...edits.flatMap(([id, e]) => {
         const l = byId.get(id)
-        return [l?.name ?? id, l?.phone ?? '', l?.campaign ?? '', l?.rep ?? '', e.purchase!.items, e.purchase!.weight, e.purchase!.amount, e.purchase!.bill, e.purchase!.at?.slice(0, 10) ?? '']
+        return purchasesOf(e).map((p) => [l?.name ?? id, l?.phone ?? '', l?.campaign ?? '', l?.rep ?? '', p.items, p.weight, p.amount, p.bill, p.at?.slice(0, 10) ?? ''])
       }),
     ]
   if (partOn('tasks'))

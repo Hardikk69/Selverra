@@ -4,7 +4,8 @@
 import type { Score } from '../../server/score'
 import type { AdSet, Campaign, Lead, Stage, Task } from './types'
 
-export type Period = 'today' | 'week' | 'month' | 'all'
+/** A preset, or a custom range as 'YYYY-MM-DD~YYYY-MM-DD' (either end may be empty). */
+export type Period = 'today' | 'week' | 'month' | 'all' | `${string}~${string}`
 
 export const TODAY = new Date().toLocaleDateString('en-IN', {
   weekday: 'long',
@@ -36,11 +37,19 @@ export const TEAMS: { name: string; manager: string; members: string[]; collecti
 
 export const MEMBERS: {
   name: string
-  role: 'Owner' | 'Manager' | 'Salesperson'
+  role: 'Owner' | 'Manager' | 'Salesperson' | 'BDM'
   team: string
   email: string
   active: boolean
 }[] = []
+
+/** The manager a salesperson reports to (MEMBERS team), or '' for none. */
+export const managerOf = (rep: string) => {
+  const t = MEMBERS.find((m) => m.name === rep && m.role === 'Salesperson')?.team
+  return t && t !== '—' ? t : ''
+}
+/** Active managers' names, for the manager filters. */
+export const managers = () => MEMBERS.filter((m) => m.role === 'Manager' && m.active).map((m) => m.name)
 
 /** Active salespeople's names. Filled from the staff accounts by setMembers in data/auth.ts before the app renders. */
 export const SALESPEOPLE: string[] = []
@@ -60,16 +69,32 @@ export const SYNC = {
 /** Campaign and lead the detail screens show; set when one is clicked. */
 export const OPEN_CAMPAIGN = { id: '' }
 export const OPEN_LEAD = { id: '' }
+export const OPEN_EVENT = { id: '' }
+/** Salesperson the Tasks page's quick add starts assigned to; set by "+ Task" on the team dashboard. */
+export const TASK_FOR = { rep: '' }
 
-export const PERIOD_LABEL: Record<Period, string> = {
+const PERIOD_LABEL: Record<string, string> = {
   today: 'today',
   week: 'this week',
   month: 'this month',
   all: 'all time',
 }
+const short = (d: string) => new Date(d + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+/** "this week", or "1 Dec – 7 Dec" for a custom range. */
+export function periodLabel(p: Period) {
+  if (PERIOD_LABEL[p]) return PERIOD_LABEL[p]
+  const [from, to] = p.split('~')
+  return from && to ? `${short(from)} – ${short(to)}` : from ? `since ${short(from)}` : to ? `until ${short(to)}` : 'all time'
+}
 
-export const inPeriod = (l: Lead, p: Period) =>
-  p === 'all' ? true : p === 'today' ? l.when === 'today' : p === 'week' ? l.when === 'today' || l.when === 'week' : l.when !== 'older'
+export const inPeriod = (l: Lead, p: Period) => {
+  if (p.includes('~')) {
+    const [from, to] = p.split('~')
+    const day = localDay(l.created)
+    return (!from || day >= from) && (!to || day <= to)
+  }
+  return p === 'all' ? true : p === 'today' ? l.when === 'today' : p === 'week' ? l.when === 'today' || l.when === 'week' : l.when !== 'older'
+}
 
 /** Distinct campaign / ad set names across the leads, for filter dropdowns. */
 export const leadValues = (k: 'campaign' | 'adset') => [...new Set(LEADS.map((l) => l[k]))]
@@ -106,6 +131,12 @@ export function leadBase(createdTime: string) {
 // Leads added by hand and tasks are saved through the CRM doc (data/db.ts).
 export { saveAddedLeads, saveTasks } from './db'
 
+/**
+ * A guest from an event's Excel guest-list import (Events → Import guests): no AI genuineness check, no AI replies.
+ * ponytail: known by the id the import gives (crm-<stamp>-g<row>); store a flag on the lead if that id format changes.
+ */
+export const isEventImport = (l: Pick<Lead, 'id' | 'source'>) => l.source === 'Event guest' && /^crm-[0-9a-z]+-g\d+$/.test(l.id)
+
 /** Last 10 digits, so +91 98250 12345 and 9825012345 count as the same phone. */
 export const phoneKey = (p: string) => p.replace(/\D/g, '').slice(-10)
 
@@ -134,9 +165,15 @@ export type LeadFilters = {
   stage: string
   status: string
   rep: string
+  /** Manager name: leads of the salespeople under them. */
+  manager: string
   collection: string
   /** AI genuineness labels, comma-separated; '' = every lead. */
   ai: string
+  /** Regular / HNI / Ultra HNI. */
+  category: string
+  /** Event id, or 'All'. */
+  event: string
 }
 export const NO_FILTERS: LeadFilters = {
   date: 'All time',
@@ -148,8 +185,11 @@ export const NO_FILTERS: LeadFilters = {
   stage: 'All',
   status: 'All',
   rep: 'All',
+  manager: 'All',
   collection: 'All',
   ai: '',
+  category: 'All',
+  event: 'All',
 }
 const DATE_SCOPE: Record<string, Lead['when'][]> = {
   Today: ['today'],
@@ -180,7 +220,10 @@ export function matchesFilters(l: Lead, f: LeadFilters) {
     (f.stage === 'All' || l.stage === f.stage) &&
     (f.status === 'All' || l.status === f.status) &&
     (f.rep === 'All' || l.rep === f.rep) &&
+    (!f.manager || f.manager === 'All' || l.rep === f.manager || managerOf(l.rep) === f.manager) &&
     (f.collection === 'All' || l.collection === f.collection) &&
+    (!f.category || f.category === 'All' || (l.category || 'Regular') === f.category) &&
+    (!f.event || f.event === 'All' || l.event === f.event) &&
     (!f.ai || (!!SCORES[l.id] && f.ai.split(',').includes(SCORES[l.id].label)))
   )
 }
@@ -199,4 +242,14 @@ export function taskWhen(date: string, at: string): Pick<Task, 'due' | 'time'> {
   if (date === today) return { due: 'today', time: at }
   const d = new Date(date + 'T00:00')
   return { due: 'upcoming', time: `${d.toLocaleDateString('en-IN', { weekday: 'short' })} ${d.getDate()} · ${at}` }
+}
+
+/**
+ * A WhatsApp chat link with the message typed in. Ten-digit numbers are taken as Indian (+91).
+ * A hidden (masked) or missing number opens WhatsApp to pick the chat by hand.
+ */
+export function waLink(phone: string, text = '') {
+  const d = phone.includes('•') ? '' : phone.replace(/\D/g, '')
+  const to = d.length === 10 ? `91${d}` : d.length > 10 ? d : ''
+  return `https://wa.me/${to}${text ? `?text=${encodeURIComponent(text)}` : ''}`
 }

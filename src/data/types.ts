@@ -28,7 +28,7 @@ export const STAGE_COLOR: Record<Stage, string> = {
 }
 
 export type Temp = 'Hot' | 'Warm' | 'Cold'
-export type Role = 'owner' | 'manager' | 'sales'
+export type Role = 'owner' | 'manager' | 'sales' | 'bdm'
 
 export type TaskType = 'Call' | 'Message' | 'Site visit' | 'Future contact' | 'Other'
 
@@ -56,6 +56,12 @@ export interface Lead {
   when: 'today' | 'week' | 'month' | 'older'
   next: string
   late: boolean
+  /** Regular, HNI or Ultra HNI (CRM doc). Missing = Regular. */
+  category?: string
+  /** The event id this lead came through. */
+  event?: string
+  /** Who referred them, as typed. */
+  refBy?: string
 }
 
 export interface Task {
@@ -158,6 +164,9 @@ export const SOURCES = [
   'Facebook comment',
   'Website',
   'Walk-in & phone',
+  'Reference',
+  'Event guest',
+  'Other platform',
   'Imported / added by hand',
 ]
 

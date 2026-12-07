@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Search } from 'lucide-react'
 import type { Route } from '../components/Shell'
-import { Card, PageHead, Pill, Select } from '../components/ui'
+import { Card, DayInput, PageHead, Pill, Select } from '../components/ui'
 import { getActivity, useCrmStore, type ActivityEntry, type ActivityType } from '../data/crm'
 import { DOC, useCrm } from '../data/db'
 import { LEADS, MEMBERS, OPEN_LEAD, dayIso } from '../data/store'
@@ -19,8 +19,8 @@ const KIND: Partial<Record<string, string>> = {
 }
 const kindOf = (type: string) => KIND[type] ?? 'Notes & edits'
 const KINDS = ['All', 'Call', 'Message', 'Site visit', 'Stage change', 'Sale', 'Assignment', 'Notes & edits']
-const ROLES = ['All', 'Owner', 'Manager', 'Salesperson']
-const DATES = ['All time', 'Today', 'Last 7 days', 'Last 30 days']
+const ROLES = ['All', 'Owner', 'Manager', 'Salesperson', 'BDM']
+const DATES = ['All time', 'Today', 'Last 7 days', 'Last 30 days', 'Custom range']
 const DAYS: Record<string, number> = { Today: 0, 'Last 7 days': 6, 'Last 30 days': 29 }
 
 /** The role of whoever did it. The owner's account is not in the staff list, so an unknown name is the owner. */
@@ -44,20 +44,23 @@ export default function ActivityLog({ go }: { go: (r: Route) => void }) {
     )
     return [...team, ...local].sort((a, b) => b.at.localeCompare(a.at))
   }, [v, local])
-  const [f, setF] = useState({ role: 'All', kind: 'All', who: 'All', date: 'All time' })
+  const [f, setF] = useState({ role: 'All', kind: 'All', who: 'All', date: 'All time', from: '', to: '' })
   const set = (k: keyof typeof f) => (v: string) => (setF({ ...f, [k]: v }), setPage(1))
   const [q, setQ] = useState('')
   const [page, setPage] = useState(1)
 
   const rows = useMemo(() => {
     const needle = q.trim().toLowerCase()
-    const since = f.date in DAYS ? dayIso(-DAYS[f.date]) : ''
+    const custom = f.date === 'Custom range'
+    const since = f.date in DAYS ? dayIso(-DAYS[f.date]) : custom ? f.from : ''
+    const until = custom ? f.to : ''
     return all.filter(
       (a) =>
         (f.role === 'All' || roleOf(a.actor) === f.role) &&
         (f.kind === 'All' || kindOf(a.type) === f.kind) &&
         (f.who === 'All' || a.actor === f.who) &&
         (!since || new Date(a.at).toLocaleDateString('en-CA') >= since) &&
+        (!until || new Date(a.at).toLocaleDateString('en-CA') <= until) &&
         (!needle ||
           a.leadName.toLowerCase().includes(needle) ||
           a.summary.toLowerCase().includes(needle) ||
@@ -105,6 +108,12 @@ export default function ActivityLog({ go }: { go: (r: Route) => void }) {
         <Select wide label="Task type" value={f.kind} options={KINDS} onChange={set('kind')} />
         <Select wide label="Person" value={f.who} options={['All', ...actors]} onChange={set('who')} />
         <Select wide label="Date" value={f.date} options={DATES} onChange={set('date')} />
+        {f.date === 'Custom range' ? (
+          <>
+            <DayInput label="From" value={f.from} max={f.to} onChange={set('from')} />
+            <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
+          </>
+        ) : null}
       </Card>
 
       <Card className="p-0">

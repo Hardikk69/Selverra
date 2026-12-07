@@ -4,8 +4,8 @@ import { useMemo, useState } from 'react'
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import type { Route } from '../components/Shell'
 import { Card, CardHead, PageHead, PeriodChips, Segmented, type Period } from '../components/ui'
-import { can, DOC, useCrm } from '../data/db'
-import { CAMPAIGNS, LEADS, SALESPEOPLE, TASKS, dayIso, inPeriod } from '../data/store'
+import { can, DOC, purchasesOf, useCrm } from '../data/db'
+import { CAMPAIGNS, LEADS, SALESPEOPLE, TASKS, dayIso, inPeriod, managerOf } from '../data/store'
 
 // Checked with the dataviz validator against white: lightness, chroma, colour-blind separation, contrast.
 const SPEND = '#2F78C4'
@@ -40,7 +40,7 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
       { step: 'Contacted', n: got((e, s) => !!e?.contactedAt || s !== 'New lead') },
       { step: 'Visit booked', n: got((e, s) => !!e?.visitAt || s === 'Visit scheduled' || s === 'Purchased') },
       { step: 'Came to store', n: got((e) => !!e?.visit?.arrived) },
-      { step: 'Bought', n: got((e) => !!e?.purchase) },
+      { step: 'Bought', n: got((e) => purchasesOf(e).length > 0) },
     ]
     return steps.map((s, i) => ({ ...s, drop: i ? pct(steps[i - 1].n - s.n, steps[i - 1].n) : '' }))
   }, [leads, v])
@@ -87,7 +87,8 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
           if (e?.contactedAt) replies.push((new Date(e.contactedAt).getTime() - new Date(e.assignedAt ?? l.created).getTime()) / 60e3)
           if (e?.visitAt) visits++
           if (e?.visit?.arrived) came++
-          if (e?.purchase) (won++, (revenue += e.purchase.amount))
+          const ps = purchasesOf(e)
+          if (ps.length) (won++, (revenue += ps.reduce((n, p) => n + p.amount, 0)))
         }
         const due = TASKS.filter((t) => t.rep === rep && t.date && t.date <= today)
         return {
@@ -98,7 +99,30 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
       .sort((a, b) => b.revenue - a.revenue || b.won - a.won || b.leads - a.leads)
   }, [leads, v])
 
-  const revenue = leads.reduce((n, l) => n + (DOC.leads[l.id]?.purchase?.amount ?? 0), 0)
+  // Every purchase, so a repeat customer's earlier buys count too.
+  // Who sends people: the "Referred by" on leads and on purchases. All time, since a referral pays off slowly.
+  const referrers = useMemo(() => {
+    const by = new Map<string, { name: string; leads: Set<string>; bought: number; revenue: number }>()
+    const row = (name: string) => {
+      const k = name.trim().toLowerCase()
+      if (!by.has(k)) by.set(k, { name: name.trim(), leads: new Set(), bought: 0, revenue: 0 })
+      return by.get(k)!
+    }
+    for (const l of LEADS) {
+      if (l.refBy?.trim()) row(l.refBy).leads.add(l.id)
+      for (const p of purchasesOf(DOC.leads[l.id])) {
+        const ref = p.refBy?.trim() || l.refBy?.trim()
+        if (!ref) continue
+        const r = row(ref)
+        r.leads.add(l.id)
+        r.bought++
+        r.revenue += p.amount
+      }
+    }
+    return [...by.values()].sort((a, b) => b.revenue - a.revenue || b.leads.size - a.leads.size).slice(0, 10)
+  }, [v])
+
+  const revenue = leads.reduce((n, l) => n + purchasesOf(DOC.leads[l.id]).reduce((m, p) => m + p.amount, 0), 0)
   const kpis: [string, string, string][] = [
     ['Leads', String(funnel[0].n), 'arrived'],
     ['Contacted', pct(funnel[1].n, funnel[0].n), `${funnel[1].n} leads`],
@@ -198,6 +222,26 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
         </Card>
       ) : null}
 
+      <Card className="flex flex-col gap-3">
+        <CardHead title="Top referrers" aside="All time · from “Referred by” on leads and purchases" />
+        {referrers.length ? (
+          <ol className="m-0 flex list-none flex-col p-0 text-[13px]">
+            {referrers.map((r, i) => (
+              <li key={r.name} className="grid items-center gap-3 border-t border-line-soft py-2.5 first:border-0 [grid-template-columns:24px_1fr_auto_auto]">
+                <span className="text-ink-mute tabular-nums">{i + 1}</span>
+                <span className="font-semibold text-ink">{r.name}</span>
+                <span className="text-xs text-ink-mute">
+                  {r.leads.size} referred · {r.bought} bought
+                </span>
+                <span className="w-[84px] text-right font-semibold tabular-nums">{inr(r.revenue)}</span>
+              </li>
+            ))}
+          </ol>
+        ) : (
+          <p className="m-0 text-[13px] text-ink-mute">No referrals yet. Fill in “Referred by” on a lead or a purchase.</p>
+        )}
+      </Card>
+
       <Card className="p-0">
         <div className="px-5 pt-5">
           <CardHead title="Salesperson leaderboard" aside="Leads that arrived in this period" />
@@ -218,6 +262,7 @@ export default function Reports({ go: _go }: { go: (r: Route) => void }) {
                 <tr key={r.rep} className="border-t border-line-soft">
                   <th scope="row" className="px-5 py-3 text-left font-semibold">
                     {r.rep}
+                    {managerOf(r.rep) ? <span className="block text-[11px] font-normal text-ink-mute">Manager: {managerOf(r.rep)}</span> : null}
                   </th>
                   {[r.leads, mins(r.reply), r.followUp, r.visits, r.came, r.won, r.visitToSale, inr(r.revenue)].map((x, i) => (
                     <td key={i} className="px-3 py-3 text-right tabular-nums">

@@ -6,8 +6,9 @@ import People from './People'
 /** The three roles in plain words. What each one may open and change is set in Settings → Access. */
 const ROLES: [string, string][] = [
   ['Owner', 'Sees and changes everything, adds people, sets access.'],
-  ['Manager', 'Sees their teams, assigns leads and tasks, reads reports.'],
+  ['Manager', 'Adds and runs their salespeople, assigns leads, campaigns and tasks, reads reports.'],
   ['Salesperson', 'Works only their own leads, tasks and store visits.'],
+  ['BDM', 'Works every HNI and Ultra HNI lead plus their own, and runs events.'],
 ]
 
 export default function Teams({ go }: { go: (r: Route) => void }) {
