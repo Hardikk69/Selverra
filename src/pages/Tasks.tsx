@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react'
 import type { Route } from '../components/Shell'
 import { IconPlus } from '../components/icons'
 import { Avatar, Card, PageHead, Segmented, Select, Toast } from '../components/ui'
+import { CALL_RESULTS, CallDialog } from '../components/CrmDialogs'
 import { AUTO_RULES, can, DOC, save, useCrm } from '../data/db'
 import { SESSION } from '../data/auth'
 import { LEADS, OPEN_LEAD, SALESPEOPLE, TASK_FOR, TASKS, dayIso, saveTasks, taskWhen } from '../data/store'
@@ -76,7 +77,10 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
 
   const update = (id: string, patch: Partial<Task>, text?: string) =>
     commit(list.map((t) => (t.id === id ? { ...t, ...patch } : t)), text)
-  const toggle = (t: Task) => update(t.id, { done: !t.done }, t.done ? undefined : `Done: ${t.title}`)
+  const tick = (t: Task) => update(t.id, { done: !t.done }, t.done ? undefined : `Done: ${t.title}`)
+  // Ticking off a call asks what came of it first; the call log closes the lead's open call tasks.
+  const [calling, setCalling] = useState<Task | null>(null)
+  const toggle = (t: Task) => (!t.done && t.type === 'Call' && LEADS.some((l) => l.id === t.leadId) ? setCalling(t) : tick(t))
   const snooze = (t: Task) => {
     const date = dayIso(1)
     const at = t.at ?? '10:00'
@@ -473,6 +477,24 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
           ))}
         </div>
       </details>
+
+      {calling ? (
+        <CallDialog
+          lead={LEADS.find((l) => l.id === calling.leadId)!}
+          outcomes={CALL_RESULTS}
+          onClose={() => setCalling(null)}
+          onDone={(text) => (setCalling(null), setToast({ text }))}
+          extra={
+            <button
+              type="button"
+              className="min-h-10 cursor-pointer rounded-[10px] border border-line bg-surface px-4 text-[13px] font-semibold text-ink-soft"
+              onClick={() => (tick(calling), setCalling(null))}
+            >
+              Tick off without logging
+            </button>
+          }
+        />
+      ) : null}
 
       {toast ? (
         <Toast

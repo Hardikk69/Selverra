@@ -11,13 +11,9 @@ import {
   getOrders,
   getProfile,
   getRates,
-  getServices,
   logActivity,
   saveRates,
-  saveService,
-  SERVICE_KINDS,
   type Estimate,
-  type Service,
   scheduleOccasionTask,
   toggleWishlistItem,
   updateOrderStage,
@@ -215,7 +211,7 @@ export function WishlistCard({
         }
       />
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid gap-3 sm:grid-cols-2">
         <Select
           label="Occasion"
           wide
@@ -229,13 +225,6 @@ export function WishlistCard({
           value={profile.budget || '—'}
           options={BUDGETS}
           onChange={(v) => updateProfile(lead.id, lead.name, { budget: v === '—' ? '' : v }, lead.rep)}
-        />
-        <Select
-          label="Preferred metal"
-          wide
-          value={profile.metal || '—'}
-          options={METALS}
-          onChange={(v) => updateProfile(lead.id, lead.name, { metal: v === '—' ? '' : v }, lead.rep)}
         />
       </div>
 
@@ -576,18 +565,10 @@ export function LtvOccasionsCard({
   const [spend, setSpend] = useState(String(profile.totalSpend || 0))
   const [refs, setRefs] = useState(String(profile.referrals || 0))
 
-  const saveOccasion = (field: 'birthday' | 'anniversary' | 'weddingDate', label: string, val: string) => {
-    updateProfile(lead.id, lead.name, { [field]: val }, lead.rep)
-    if (val) {
-      const rem = scheduleOccasionTask(lead.name, label, val, lead.rep)
-      onToast(rem ? `${label} saved. Reminder task scheduled for ${rem}.` : `${label} saved.`)
-    }
-  }
-
   return (
     <Card className="flex flex-col gap-3">
       <CardHead
-        title="Customer LTV & occasions"
+        title="Customer LTV"
         aside={
           <button
             type="button"
@@ -629,29 +610,6 @@ export function LtvOccasionsCard({
         </div>
       </div>
 
-      <div className="flex flex-col gap-2 border-t border-line-soft pt-2.5 text-xs">
-        <span className="flex items-center gap-1.5 font-semibold text-ink-mute">
-          <Gift size={13} />
-          Key dates (auto-creates reminder 14 days prior)
-        </span>
-        {(
-          [
-            ['birthday', 'Birthday', profile.birthday ?? ''],
-            ['anniversary', 'Anniversary', profile.anniversary ?? ''],
-            ['weddingDate', 'Wedding date', profile.weddingDate ?? ''],
-          ] as const
-        ).map(([field, label, val]) => (
-          <label key={field} className="flex items-center justify-between gap-2">
-            <span className="text-ink-soft">{label}</span>
-            <input
-              type="date"
-              value={val}
-              onChange={(e) => saveOccasion(field, label, e.target.value)}
-              className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs text-ink"
-            />
-          </label>
-        ))}
-      </div>
     </Card>
   )
 }
@@ -684,93 +642,41 @@ td{padding:10px 0;border-bottom:1px solid #E2DCD8}td:last-child{text-align:right
   w.print()
 }
 
-const KIND_HINT: Record<Service['kind'], { amount: string; status: string[]; due: string }> = {
-  'Repair / resizing': { amount: 'Charge (₹)', status: ['Received', 'In workshop', 'Ready', 'Handed back'], due: 'Ready by' },
-  'Old gold exchange': { amount: 'Credit given (₹)', status: ['Credit open', 'Credit used'], due: 'Valid till' },
-  'Savings scheme': { amount: 'Monthly instalment (₹)', status: Array.from({ length: 12 }, (_, i) => `${i} of 11 paid`), due: 'Matures on' },
-}
-
-/** Repairs, old-gold exchanges and savings schemes, so a repeat customer's history is on hand at the counter. */
-export function ServicesCard({ lead, onToast }: { lead: Lead; onToast: (msg: string) => void }) {
-  const list = getServices(lead.id)
-  const blank = { kind: SERVICE_KINDS[0] as Service['kind'], title: '', amount: '', status: KIND_HINT[SERVICE_KINDS[0]].status[0], due: '' }
-  const [f, setF] = useState<typeof blank | null>(null)
-  const add = () => {
-    if (!f || !f.title.trim()) return
-    const err = saveService({ leadId: lead.id, kind: f.kind, title: f.title.trim(), amount: Number(f.amount) || 0, status: f.status, due: f.due }, lead.name, SESSION.user!.name)
-    if (err) return onToast(err)
-    setF(null)
-    onToast(`${f.kind} saved.`)
-  }
-  const move = (x: Service, status: string) => {
-    const err = saveService({ ...x, status }, lead.name, SESSION.user!.name)
-    onToast(err ?? `${x.title}: ${status}.`)
+/** Birthday, anniversary and wedding date, on the lead's profile; each saved date books a reminder 14 days before. */
+export function KeyDatesCard({ lead, onToast }: { lead: Lead; onToast: (msg: string) => void }) {
+  const profile = getProfile(lead.id)
+  const saveOccasion = (field: 'birthday' | 'anniversary' | 'weddingDate', label: string, val: string) => {
+    updateProfile(lead.id, lead.name, { [field]: val }, lead.rep)
+    if (val) {
+      const rem = scheduleOccasionTask(lead.name, label, val, lead.rep)
+      onToast(rem ? `${label} saved. Reminder task scheduled for ${rem}.` : `${label} saved.`)
+    }
   }
   return (
-    <Card className="flex flex-col gap-3">
-      <CardHead
-        title="Repairs, exchange & schemes"
-        aside={
-          <button
-            type="button"
-            onClick={() => setF(f ? null : blank)}
-            className="inline-flex min-h-8 cursor-pointer items-center rounded-lg border border-line bg-surface px-2.5 text-xs font-semibold text-ink"
-          >
-            {f ? 'Cancel' : '+ Add'}
-          </button>
-        }
-      />
-      {f ? (
-        <div className="grid gap-2.5 rounded-[10px] border border-line bg-[#FAF8F7] p-3 sm:grid-cols-2">
-          <Select
-            label="Kind"
-            wide
-            value={f.kind}
-            options={[...SERVICE_KINDS]}
-            onChange={(k) => setF({ ...f, kind: k as Service['kind'], status: KIND_HINT[k as Service['kind']].status[0] })}
-          />
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
-            What
-            <input value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="e.g. Resize ring to 14 · or 18 g old chain" className={INPUT} />
+    <Card className="flex flex-col gap-2">
+      <div className="flex flex-col gap-2 text-xs">
+        <span className="flex items-center gap-1.5 font-semibold text-ink-mute">
+          <Gift size={13} />
+          Key dates (auto-creates reminder 14 days prior)
+        </span>
+        {(
+          [
+            ['birthday', 'Birthday', profile.birthday ?? ''],
+            ['anniversary', 'Anniversary', profile.anniversary ?? ''],
+            ['weddingDate', 'Wedding date', profile.weddingDate ?? ''],
+          ] as const
+        ).map(([field, label, val]) => (
+          <label key={field} className="flex items-center justify-between gap-2">
+            <span className="text-ink-soft">{label}</span>
+            <input
+              type="date"
+              value={val}
+              onChange={(e) => saveOccasion(field, label, e.target.value)}
+              className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs text-ink"
+            />
           </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
-            {KIND_HINT[f.kind].amount}
-            <input type="number" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} className={INPUT} />
-          </label>
-          <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
-            {KIND_HINT[f.kind].due}
-            <input type="date" value={f.due} onChange={(e) => setF({ ...f, due: e.target.value })} className={INPUT} />
-          </label>
-          <button type="button" onClick={add} className="min-h-9 w-fit cursor-pointer rounded-lg border-0 bg-rail px-3.5 text-xs font-semibold text-white">
-            Save
-          </button>
-        </div>
-      ) : null}
-      {list.length ? (
-        list.map((x) => (
-          <div key={x.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-well px-3 py-2 text-[13px]">
-            <span>
-              <span className="font-semibold text-ink">{x.title}</span>
-              <span className="block text-xs text-ink-mute">
-                {x.kind} · {inr(x.amount)}
-                {x.due ? ` · ${KIND_HINT[x.kind].due.toLowerCase()} ${x.due}` : ''}
-              </span>
-            </span>
-            <select
-              aria-label={`${x.title} status`}
-              value={x.status}
-              onChange={(e) => move(x, e.target.value)}
-              className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
-            >
-              {[...new Set([x.status, ...KIND_HINT[x.kind].status])].map((st) => (
-                <option key={st}>{st}</option>
-              ))}
-            </select>
-          </div>
-        ))
-      ) : !f ? (
-        <p className="m-0 text-xs text-ink-mute">No repairs, exchanges or schemes yet.</p>
-      ) : null}
+        ))}
+      </div>
     </Card>
   )
 }

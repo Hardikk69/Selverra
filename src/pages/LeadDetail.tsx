@@ -3,13 +3,14 @@ import { MessageCircle } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import { IconBack, IconCalendar, IconPhone, IconPlus, SourceLogo } from '../components/icons'
 import { AiBadge, Card, CardHead, Pill, Segmented, Select, Toast } from '../components/ui'
-import { PARTS, SCORES, checkLeads, scoreBusy, useScores } from '../data/score'
+import { PARTS, checkLeads, scoreBusy, useScores } from '../data/score'
 import { getActivity, useCrmStore } from '../data/crm'
 import { CallDialog, moveLead, StageDialog, TaskDialog } from '../components/CrmDialogs'
 import { Modal } from '../components/LeadIO'
+import { SESSION } from '../data/auth'
 import { can, CATEGORIES, DOC, purchasesOf, samePerson, save, useCrm } from '../data/db'
-import { CopilotCard, EstimatesOrdersCard, LtvOccasionsCard, ServicesCard, WishlistCard } from '../components/LeadModules'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, waLink } from '../data/store'
+import { CopilotCard, EstimatesOrdersCard, KeyDatesCard, LtvOccasionsCard, WishlistCard } from '../components/LeadModules'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, scoreOf, aiChecks, waLink } from '../data/store'
 import { COLLECTIONS, STAGE_COLOR, TEMP_PILL, type Lead, type Stage } from '../data/types'
 
 /** The stages a lead walks through in order. The rest are outcomes, shown apart. */
@@ -148,6 +149,9 @@ function LeadView({ L, go }: Props & { L: Lead }) {
   const e = DOC.leads[L.id] ?? {}
   const [dialog, setDialog] = useState<'call' | 'task' | Stage | null>(null)
   const [field, setField] = useState<Field | null>(null)
+  // Owner or manager filling in the price of a sale a salesperson logged without one.
+  const [pricing, setPricing] = useState<{ n: number; amount: string; bill: string } | null>(null)
+  const seller = SESSION.user?.role === 'sales'
   const [tab, setTab] = useState<'overview' | 'profile' | 'quotes' | 'activity'>('overview')
   const c = e.contact ?? {}
   const editable = can('leads.edit')
@@ -171,7 +175,8 @@ function LeadView({ L, go }: Props & { L: Lead }) {
   const autoChecking = scoreBusy()
   // Event guests imported from Excel get no AI genuineness and no AI replies.
   const noAi = isEventImport(L)
-  const ai = noAi ? undefined : SCORES[L.id]
+  // AI genuineness: Instagram and Facebook leads only.
+  const ai = scoreOf(L)
   const aiCheck = async () => {
     setChecking(true)
     setToast(await checkLeads([L]).catch((e: Error) => `AI check failed: ${e.message}`))
@@ -318,6 +323,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
           and &ldquo;Purchased&rdquo; for what they bought. The follow-up tasks are made for you.
         </p>
       </Card>
+
 
       {/* Left: tabbed workspace so only one focused view is shown at a time. Right: owner, task, notes. */}
       <section className="grid items-start gap-4 [grid-template-columns:minmax(0,1fr)] lg:[grid-template-columns:minmax(0,1.9fr)_minmax(270px,1fr)]">
@@ -520,6 +526,8 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                 ) : null}
               </Card>
 
+              <KeyDatesCard lead={L} onToast={setToast} />
+
               <Card className="flex flex-col gap-2">
                 <CardHead title="Repeat customer check" aside={dupes.length ? `${dupes.length + 1} enquiries` : undefined} />
                 {dupes.length ? (
@@ -542,7 +550,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                           <span className="text-xs text-ink-mute">
                             {d.source} · {d.received} · {d.stage} · {d.rep}
                           </span>
-                          {p ? <span className="text-xs font-semibold text-[#15803D]">Bought {p.items} · ₹{p.amount.toLocaleString('en-IN')}</span> : null}
+                          {p ? <span className="text-xs font-semibold text-[#15803D]">Bought {p.items}{p.amount && !seller ? ` · ₹${p.amount.toLocaleString('en-IN')}` : ''}</span> : null}
                         </li>
                       )
                     })}
@@ -560,7 +568,6 @@ function LeadView({ L, go }: Props & { L: Lead }) {
             <>
               <WishlistCard lead={L} onToast={setToast} />
               <EstimatesOrdersCard lead={L} onToast={setToast} />
-              <ServicesCard lead={L} onToast={setToast} />
               <LtvOccasionsCard lead={L} onToast={setToast} />
             </>
           ) : null}
@@ -662,7 +669,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                     ) : undefined
                   }
                 />
-                {ps.length > 1 ? (
+                {ps.length > 1 && !seller ? (
                   <p className="m-0 text-xl font-bold text-[#15803D]">
                     ₹{total.toLocaleString('en-IN')} <span className="text-xs font-normal text-ink-mute">total</span>
                   </p>
@@ -674,19 +681,64 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                     return (
                       <div key={n} className="flex flex-col gap-0.5 rounded-[10px] bg-well p-2.5">
                         <div className="flex items-center justify-between gap-2">
-                          <span className="text-sm font-bold text-[#15803D]">₹{p.amount.toLocaleString('en-IN')}</span>
+                          {seller ? (
+                            <span className="text-sm font-bold text-ink">{p.items}</span>
+                          ) : p.amount ? (
+                            <span className="text-sm font-bold text-[#15803D]">₹{p.amount.toLocaleString('en-IN')}</span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setPricing({ n, amount: '', bill: p.bill ?? '' })}
+                              className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-plum underline"
+                            >
+                              Add amount
+                            </button>
+                          )}
                           <span className="flex flex-wrap justify-end gap-1">
                             <Pill tone="bg-surface text-ink-soft">{n ? 'Repeat' : 'First'}</Pill>
                             {srcLabel ? <Pill tone="bg-surface text-plum">{srcLabel}</Pill> : null}
                           </span>
                         </div>
-                        <span className="text-[13px] text-ink">
-                          {p.items}
-                          {p.weight ? ` · ${p.weight}` : ''}
-                        </span>
+                        {seller ? null : (
+                          <span className="text-[13px] text-ink">
+                            {p.items}
+                            {p.weight ? ` · ${p.weight}` : ''}
+                          </span>
+                        )}
+                        {pricing?.n === n ? (
+                          <form
+                            className="flex flex-wrap items-end gap-2"
+                            onSubmit={(ev) => {
+                              ev.preventDefault()
+                              const err = save([{ t: 'price', id: L.id, n, amount: Number(pricing.amount.replace(/[^\d.]/g, '')), bill: pricing.bill.trim() }])
+                              setToast(err ?? 'Amount saved.')
+                              if (!err) setPricing(null)
+                            }}
+                          >
+                            <input
+                              aria-label="Amount (₹)"
+                              required
+                              autoFocus
+                              inputMode="decimal"
+                              placeholder="Amount (₹)"
+                              value={pricing.amount}
+                              onChange={(ev) => setPricing({ ...pricing, amount: ev.target.value })}
+                              className="min-h-8 w-28 rounded-lg border border-line bg-surface px-2 text-xs"
+                            />
+                            <input
+                              aria-label="Bill number"
+                              placeholder="Bill number"
+                              value={pricing.bill}
+                              onChange={(ev) => setPricing({ ...pricing, bill: ev.target.value })}
+                              className="min-h-8 w-28 rounded-lg border border-line bg-surface px-2 text-xs"
+                            />
+                            <button type="submit" className="min-h-8 cursor-pointer rounded-lg border-0 bg-ink px-3 text-xs font-semibold text-white">Save</button>
+                            <button type="button" onClick={() => setPricing(null)} className="min-h-8 cursor-pointer rounded-lg border border-line bg-surface px-3 text-xs">Cancel</button>
+                          </form>
+                        ) : null}
                         <span className="text-[11px] text-ink-mute">
                           {p.at ? new Date(p.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : ''}
-                          {p.bill ? `${p.at ? ' · ' : ''}Bill ${p.bill}` : ''}
+                          {p.bill && !seller ? `${p.at ? ' · ' : ''}Bill ${p.bill}` : ''}
                         </span>
                       </div>
                     )
@@ -790,7 +842,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
             ))}
           </Card>
 
-          {noAi ? null : (
+          {!aiChecks(L) ? null : (
           <Card className="flex flex-col gap-2">
             <CardHead title="AI genuineness" aside={ai ? `${ai.score} / 100` : undefined} />
             {ai ? (
@@ -844,7 +896,10 @@ function LeadView({ L, go }: Props & { L: Lead }) {
 
       {dialog === 'call' ? <CallDialog lead={L} onClose={closeDialog} onDone={dialogDone} /> : null}
       {dialog === 'task' ? <TaskDialog lead={L} assign={can('tasks.assign') === true} onClose={closeDialog} onDone={dialogDone} /> : null}
-      {dialog && dialog !== 'call' && dialog !== 'task' ? <StageDialog leads={[L]} to={dialog} onClose={closeDialog} onDone={dialogDone} /> : null}
+      {/^Call \d$/.test(dialog ?? '') ? (
+        <CallDialog lead={L} call={Number(dialog!.slice(5))} onClose={closeDialog} onDone={dialogDone} />
+      ) : null}
+      {dialog && dialog !== 'call' && dialog !== 'task' && !/^Call \d$/.test(dialog) ? <StageDialog leads={[L]} to={dialog} onClose={closeDialog} onDone={dialogDone} /> : null}
       {field ? (
         <ContactDialog
           lead={L}

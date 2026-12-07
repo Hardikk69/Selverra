@@ -2,8 +2,8 @@ import { useMemo, useState } from 'react'
 import type { Route } from '../components/Shell'
 import { IconBack } from '../components/icons'
 import { Card, Pill, Segmented, StatusPill } from '../components/ui'
-import { SCORES, useScores } from '../data/score'
-import { AD_FORMAT_COLOR, AD_SETS, CAMPAIGNS, LEADS, OPEN_CAMPAIGN } from '../data/store'
+import { useScores } from '../data/score'
+import { AD_FORMAT_COLOR, AD_SETS, CAMPAIGNS, LEADS, OPEN_CAMPAIGN, scoreOf } from '../data/store'
 import { inr, num, pct } from '../lib/format'
 import { presetLeadFilters } from './Leads'
 
@@ -22,9 +22,9 @@ export default function CampaignDetail({ go }: { go: (r: Route) => void }) {
     if (!c) return []
     return sets.flatMap((s) => {
       const setLeads = LEADS.filter((l) => l.campaign === c.name && l.adset === s.name)
-      const scored = setLeads.filter((l) => SCORES[l.id])
+      const scored = setLeads.filter((l) => scoreOf(l))
       const genuinePct = scored.length
-        ? Math.round((scored.filter((l) => SCORES[l.id]?.label === 'Genuine').length / scored.length) * 100)
+        ? Math.round((scored.filter((l) => scoreOf(l)?.label === 'Genuine').length / scored.length) * 100)
         : null
       const visits = setLeads.filter((l) => l.stage === 'Visit scheduled').length
       const won = setLeads.filter((l) => l.stage === 'Purchased').length

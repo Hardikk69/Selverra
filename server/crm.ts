@@ -104,7 +104,9 @@ export type Doc = {
 export type Op =
   | { t: 'lead'; id: string; name?: string; patch: Pick<Edit, 'stage' | 'rep' | 'status' | 'collection' | 'purchase' | 'visitAt' | 'contact' | 'category' | 'event' | 'refBy'> & { followDate?: string; outcome?: string } }
   | { t: 'note'; id: string; text: string }
-  | { t: 'call'; id: string; name?: string; outcome: Outcome; note?: string; visitAt?: string; followDate?: string }
+  /** Owner or manager fills in the price of a sale a salesperson logged (purchases[n]). */
+  | { t: 'price'; id: string; n: number; amount: number; weight?: string; bill?: string }
+  | { t: 'call'; id: string; name?: string; outcome: Outcome; note?: string; visitAt?: string; followDate?: string; call?: number }
   | { t: 'visit'; id: string; name?: string; state: 'confirmed' | 'arrived' | 'no-show' | 'left'; consultant?: string; note?: string }
   | { t: 'add'; lead: Row }
   | { t: 'task'; task: Row }
@@ -115,7 +117,7 @@ export type Op =
   | { t: 'event'; event: Row }
   | { t: 'unevent'; id: string }
 
-export const OUTCOMES = ['No answer', 'Talked', 'Messaged', 'Visit booked', 'Call later', 'Not interested'] as const
+export const OUTCOMES = ['No answer', 'Talked', 'Messaged', 'Visit booked', 'Call later', 'Not interested', 'No reply', 'Other'] as const
 export type Outcome = (typeof OUTCOMES)[number]
 
 /** The automatic follow-up rules. Tasks.tsx shows them; the ids key Settings.auto. */
@@ -171,6 +173,8 @@ export const DEFAULT_ACCESS: Record<string, Access> = {
     ...Object.fromEntries(Object.entries(SALES_ACCESS).map(([k, v]) => [k, typeof v === 'string' ? 'Their team' : true])),
     'dashboard.spend': false,
     'sync.open': false,
+    // Campaigns are for the owner and the agency only.
+    'campaigns.open': false,
     // Managers see only the events shared with them, and only to read.
     'events.edit': false,
   },
@@ -217,6 +221,7 @@ export const seesEvent = (user: User, ev: Row) =>
 export function can(user: User, key: string, s: Settings): boolean | string {
   if (user.role === 'owner') return key.endsWith('.scope') ? 'Everyone' : true
   const g = groupOf(user.role)
+  if (g === 'managers' && key === 'campaigns.open') return false
   return s.access[g]?.[key] ?? DEFAULT_ACCESS[g]?.[key] ?? false
 }
 /** Cut to their own (or, for a manager, their team's) records? 'Their team' means everyone for anyone without a team list. */
@@ -400,7 +405,9 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       if (patch.purchase) {
         const p = patch.purchase
         const amount = Number(p.amount)
-        if (!clip(p.items).trim() || !(amount > 0)) return 'Enter what they bought and the amount.'
+        // A salesperson notes only what was bought; the owner or a manager adds the amount later ('price').
+        if (!clip(p.items).trim()) return 'Enter what they bought.'
+        if (user.role === 'sales' ? !(amount >= 0) : !(amount > 0)) return 'Enter what they bought and the amount.'
         // The lead's own event is always valid (deleting an event untags its leads); a salesperson's copy has no events list.
         if (p.eventId && p.eventId !== e.event && !doc.events.some((x) => x.id === p.eventId)) return 'That event no longer exists.'
         const next: Purchase = {
@@ -418,7 +425,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         e.purchase = next
         const evName = next.eventId ? doc.events.find((x) => x.id === next.eventId)?.name : undefined
         const via = evName ? ` via ${evName}` : next.source ? ` (${next.source})` : ''
-        log(op.id, 'purchase', `Bought ${next.items} for ₹${amount.toLocaleString('en-IN')}${via}${next.bill ? ` · bill ${next.bill}` : ''}`)
+        log(op.id, 'purchase', `Bought ${next.items}${amount ? ` for ₹${amount.toLocaleString('en-IN')}` : ''}${via}${next.bill ? ` · bill ${next.bill}` : ''}`)
       }
       if (patch.stage !== undefined) {
         const err = setStage(op.id, name, patch.stage, { visitAt: patch.visitAt, followDate: patch.followDate })
@@ -429,6 +436,18 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
           log(op.id, patch.stage === 'Messaged' ? 'message' : 'call', `${patch.stage}: ${patch.outcome.trim()}`)
         }
       }
+    } else if (op.t === 'price') {
+      if (user.role === 'sales' || !can(user, 'leads.purchase', s) || !mine(op.id)) return 'Only the owner or a manager can price a sale.'
+      const e = edit(op.id)
+      const list = purchasesOf(e)
+      const p = list[op.n]
+      const amount = Number(op.amount)
+      if (!p) return 'That purchase is gone.'
+      if (!(amount > 0)) return 'Enter the amount.'
+      const next = { ...p, amount, ...(op.weight !== undefined ? { weight: clip(op.weight, 40) } : {}), ...(op.bill !== undefined ? { bill: clip(op.bill, 60) } : {}) }
+      e.purchases = list.map((x, i) => (i === op.n ? next : x))
+      e.purchase = e.purchases.at(-1)
+      log(op.id, 'purchase', `Price added for ${p.items}: ₹${amount.toLocaleString('en-IN')}${next.bill ? ` · bill ${next.bill}` : ''}`)
     } else if (op.t === 'note') {
       if (!mine(op.id)) return 'You can only add notes to your own leads.'
       const text = clip(op.text).trim()
@@ -438,13 +457,17 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
     } else if (op.t === 'call') {
       if (!mine(op.id)) return 'You can only log calls on your own leads.'
       if (!can(user, 'leads.stage', s)) return 'You are not allowed to change stages.'
+      if (op.outcome === 'Other' && !op.note?.trim()) return 'Write what happened on the call.'
       const e = edit(op.id)
       const name = nameOf(doc, op.id, op.name)
       const stage = stageOf(doc, op.id)
       e.contactedAt ??= at
       log(op.id, op.outcome === 'Messaged' ? 'message' : 'call', op.note?.trim() ? `${op.outcome}: ${op.note.trim()}` : op.outcome)
-      const calls = Number(stage.match(/^Call (\d)$/)?.[1] ?? 0)
+      // `call`: the step clicked on the stage bar (Call 1-4), so the result is for that call, not the one after it.
+      const picked = Number.isInteger(op.call) && op.call! >= 1 && op.call! <= 4 ? op.call! : 0
+      const calls = picked ? picked - 1 : Number(stage.match(/^Call (\d)$/)?.[1] ?? 0)
       let err: string | null = null
+      if (picked && ['Messaged', 'Other'].includes(op.outcome)) err = setStage(op.id, name, `Call ${picked}`)
       if (op.outcome === 'Messaged') {
         if (stage === 'New lead') err = setStage(op.id, name, 'Messaged')
         else close(op.id, ['Message'])
@@ -461,6 +484,8 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         } else if (op.outcome === 'Visit booked') err = setStage(op.id, name, 'Visit scheduled', { visitAt: op.visitAt })
         else if (op.outcome === 'Call later') err = setStage(op.id, name, 'Future contact', { followDate: op.followDate })
         else if (op.outcome === 'Not interested') err = setStage(op.id, name, 'Not interested')
+        else if (op.outcome === 'No reply') err = setStage(op.id, name, 'No reply')
+        // 'Other': the note is the record; the stage stays and the call task is ticked off.
       }
       if (err) return err
     } else if (op.t === 'visit') {

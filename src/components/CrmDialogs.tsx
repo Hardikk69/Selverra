@@ -1,6 +1,6 @@
 // Dialogs that save CRM edits: a stage move that needs a detail (purchase, visit time, follow-up
 // date), bulk assign and bulk stage change.
-import { useState, type FormEvent } from 'react'
+import { useState, type FormEvent, type ReactNode } from 'react'
 import { DOC, OUTCOMES, purchasesOf, save, type Op } from '../data/db'
 import { SESSION } from '../data/auth'
 import { LEADS, SALESPEOPLE, dayIso, waLink } from '../data/store'
@@ -126,6 +126,7 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
               What they bought
               <input className={INPUT} required value={p.items} onChange={(e) => setP({ ...p, items: e.target.value })} placeholder="Bridal choker set, 2 bangles" />
             </label>
+            {SESSION.user?.role === 'sales' ? null : (<>
             <label className={LABEL}>
               Weight
               <input className={INPUT} value={p.weight} onChange={(e) => setP({ ...p, weight: e.target.value })} placeholder="42.5 g" />
@@ -172,6 +173,7 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
                 <input className={INPUT} value={pRefBy} onChange={(e) => setPRefBy(e.target.value)} placeholder="Name of who sent them" />
               </label>
             ) : null}
+            </>)}
           </div>
         ) : null}
         {stage === 'Visit scheduled' ? (
@@ -501,31 +503,134 @@ function RepList({ label, aside, reps, load, on, onPick, multi, unassign }: {
 }
 
 type Outcome = (typeof OUTCOMES)[number]
+/** The four results to pick when a call is over: on the lead's call card, the call log and ticking off a call task. */
+export const CALL_RESULTS: Outcome[] = ['Not interested', 'No reply', 'Call later', 'Other']
+/** What each outcome is called on screen. */
+const OUTCOME_LABEL: Partial<Record<Outcome, string>> = { 'Call later': 'Future contact', Other: 'Others' }
+const outcomeName = (o: Outcome) => OUTCOME_LABEL[o] ?? o
 const OUTCOME_NOTE: Record<Outcome, string> = {
   'No answer': 'Moves to the next call stage and adds a call for tomorrow. The fourth miss is No reply.',
   Talked: 'Moves to the next call stage.',
   Messaged: 'A new lead moves to Messaged, with a call task for tomorrow.',
   'Visit booked': 'Adds the visit, and a call to confirm 2 hours before.',
-  'Call later': 'Moves to Future contact, with a task on that date.',
-  'Not interested': 'Closes the open tasks.',
+  'Call later': 'Moves to Future contact, with a call task on the day you pick.',
+  'Not interested': 'Moves to Not interested and closes the open tasks.',
+  'No reply': 'Moves to No reply: they did not pick up or answer after the calls.',
+  Other: 'Keeps the stage. Write what happened; it goes in the lead history.',
 }
 
-/** Log what happened on a call or message. The follow-up tasks are made by the CRM. */
-export function CallDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void }) {
-  const [outcome, setOutcome] = useState<Outcome>('No answer')
+/**
+ * What came of a call: pick an outcome, with the date for Future contact and the note for Others.
+ * Saving logs the call, moves the stage and ticks off the lead's open call tasks (server/crm.ts 'call').
+ */
+export function CallOutcomeForm({
+  lead,
+  outcomes = OUTCOMES,
+  onDone,
+  onCancel,
+  extra,
+  call,
+}: {
+  lead: Lead
+  outcomes?: readonly Outcome[]
+  onDone: (msg: string) => void
+  onCancel?: () => void
+  /** Call 1-4 picked on the stage bar: the result is for that call. */
+  call?: number
+  /** More buttons beside Save, such as "Tick off without logging". */
+  extra?: ReactNode
+}) {
+  const [outcome, setOutcome] = useState<Outcome>(outcomes[0])
   const [note, setNote] = useState('')
   const [visitAt, setVisitAt] = useState(`${dayIso(1)}T11:00`)
   const [followDate, setFollowDate] = useState(dayIso(7))
   const [err, setErr] = useState('')
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    const error = save([{ t: 'call', id: lead.id, name: lead.name, outcome, note, visitAt, followDate }])
+    const error = save([{ t: 'call', id: lead.id, name: lead.name, outcome, note: note.trim(), visitAt, followDate, call }])
     if (error) return setErr(error)
-    onDone(`Logged: ${outcome}.`)
+    setNote('')
+    setErr('')
+    onDone(`Logged: ${outcomeName(outcome)}${outcome === 'Call later' ? ` on ${followDate}` : ''}.`)
   }
   return (
-    <Modal title={`Log a call with ${lead.name}`} onClose={onClose}>
-      <form onSubmit={submit} className="flex flex-col gap-4">
+    <form onSubmit={submit} className="flex flex-col gap-4">
+      <fieldset className="m-0 grid grid-cols-2 gap-2 border-0 p-0 sm:grid-cols-4">
+        <legend className="mb-1 text-xs font-medium text-ink-mute">What happened</legend>
+        {outcomes.map((o) => (
+          <label
+            key={o}
+            className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border px-3 text-[13px] font-semibold ${
+              outcome === o ? 'border-ink bg-chip text-ink' : 'border-[#DCD5D1] bg-surface text-ink-soft'
+            }`}
+          >
+            <input type="radio" name={`outcome-${lead.id}`} className="accent-rail" checked={outcome === o} onChange={() => setOutcome(o)} />
+            {outcomeName(o)}
+          </label>
+        ))}
+      </fieldset>
+      <p className="m-0 text-xs text-ink-mute">{OUTCOME_NOTE[outcome]}</p>
+      {outcome === 'Visit booked' ? (
+        <label className={LABEL}>
+          Visit date and time
+          <input type="datetime-local" className={INPUT} required value={visitAt} onChange={(e) => setVisitAt(e.target.value)} />
+        </label>
+      ) : null}
+      {outcome === 'Call later' ? (
+        <label className={LABEL}>
+          Contact them again on
+          <input type="date" className={INPUT} required min={dayIso()} value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
+        </label>
+      ) : null}
+      <label className={LABEL}>
+        {outcome === 'Other' ? 'What happened' : 'Note (optional)'}
+        <input
+          className={INPUT}
+          required={outcome === 'Other'}
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder={outcome === 'Other' ? 'Wrong number, call back after Diwali, asked for catalogue…' : 'Wants rose gold, budget around ₹2 lakh'}
+        />
+      </label>
+      {err ? (
+        <p role="alert" className="m-0 text-sm text-bad">
+          {err}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap justify-end gap-2">
+        {extra}
+        {onCancel ? (
+          <button type="button" className={PLAIN} onClick={onCancel}>
+            Cancel
+          </button>
+        ) : null}
+        <button type="submit" className={PRIMARY}>
+          Save
+        </button>
+      </div>
+    </form>
+  )
+}
+
+/** Log what happened on a call or message. The follow-up tasks are made by the CRM. */
+export function CallDialog({
+  lead,
+  onClose,
+  onDone,
+  outcomes = OUTCOMES,
+  extra,
+  call,
+}: {
+  lead: Lead
+  onClose: () => void
+  onDone: (msg: string) => void
+  outcomes?: readonly Outcome[]
+  extra?: ReactNode
+  call?: number
+}) {
+  return (
+    <Modal title={call ? `How did call ${call} with ${lead.name} go?` : `Log a call with ${lead.name}`} onClose={onClose}>
+      <div className="flex flex-col gap-4">
         {lead.phone !== 'No phone' && !lead.phone.includes('•') ? (
           <span className="flex gap-4">
             <a href={`tel:${lead.phone.replace(/[^\d+]/g, '')}`} className="w-fit text-sm font-semibold text-plum">
@@ -536,44 +641,8 @@ export function CallDialog({ lead, onClose, onDone }: { lead: Lead; onClose: () 
             </a>
           </span>
         ) : null}
-        <fieldset className="m-0 grid grid-cols-2 gap-2 border-0 p-0 sm:grid-cols-3">
-          <legend className="mb-1 text-xs font-medium text-ink-mute">What happened</legend>
-          {OUTCOMES.map((o) => (
-            <label
-              key={o}
-              className={`flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border px-3 text-[13px] font-semibold ${
-                outcome === o ? 'border-ink bg-chip text-ink' : 'border-[#DCD5D1] bg-surface text-ink-soft'
-              }`}
-            >
-              <input type="radio" name="outcome" className="accent-rail" checked={outcome === o} onChange={() => setOutcome(o)} />
-              {o}
-            </label>
-          ))}
-        </fieldset>
-        <p className="m-0 text-xs text-ink-mute">{OUTCOME_NOTE[outcome]}</p>
-        {outcome === 'Visit booked' ? (
-          <label className={LABEL}>
-            Visit date and time
-            <input type="datetime-local" className={INPUT} required value={visitAt} onChange={(e) => setVisitAt(e.target.value)} />
-          </label>
-        ) : null}
-        {outcome === 'Call later' ? (
-          <label className={LABEL}>
-            Contact them again on
-            <input type="date" className={INPUT} required min={dayIso()} value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
-          </label>
-        ) : null}
-        <label className={LABEL}>
-          Note (optional)
-          <input className={INPUT} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Wants rose gold, budget around ₹2 lakh" />
-        </label>
-        {err ? (
-          <p role="alert" className="m-0 text-sm text-bad">
-            {err}
-          </p>
-        ) : null}
-        <Buttons label="Save" onClose={onClose} />
-      </form>
+        <CallOutcomeForm lead={lead} outcomes={outcomes} onDone={onDone} onCancel={onClose} extra={extra} call={call} />
+      </div>
     </Modal>
   )
 }

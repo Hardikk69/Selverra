@@ -23,11 +23,14 @@ export function Stat({
   value,
   note,
   noteTone = 'mute',
+  onOpen,
 }: {
   label: string
   value: ReactNode
   note?: ReactNode
   noteTone?: 'mute' | 'good' | 'bad' | 'soft'
+  /** Makes the whole card a link to the page behind the number. */
+  onOpen?: () => void
 }) {
   const tone = {
     mute: 'text-ink-mute',
@@ -35,12 +38,26 @@ export function Stat({
     good: 'text-good',
     bad: 'text-bad',
   }[noteTone]
-  return (
-    <Card className="flex flex-col gap-2">
+  const body = (
+    <Card className={`flex h-full flex-col gap-2 ${onOpen ? 'transition-colors group-hover:border-plum' : ''}`}>
       <span className="text-[13px] font-medium text-ink-mute">{label}</span>
-      <span className="text-4xl font-bold tracking-[-0.02em]">{value}</span>
+      <span className="text-4xl font-bold tracking-[-0.02em] text-ink">{value}</span>
       {note ? <span className={`text-[13px] ${tone}`}>{note}</span> : null}
     </Card>
+  )
+  return onOpen ? (
+    <a
+      href="#"
+      onClick={(e) => {
+        e.preventDefault()
+        onOpen()
+      }}
+      className="group block rounded-[14px] no-underline focus-visible:outline-2 focus-visible:outline-plum"
+    >
+      {body}
+    </a>
+  ) : (
+    body
   )
 }
 
@@ -348,13 +365,12 @@ export function PeriodChips({
           Custom
         </button>
       </div>
-      {custom ? (
-        <span className="flex items-center gap-1.5 text-xs text-ink-mute">
-          <input type="date" aria-label="Start date" value={from} max={to || undefined} onChange={(e) => onChange(`${e.target.value}~${to}`)} className={day} />
-          to
-          <input type="date" aria-label="End date" value={to} min={from || undefined} onChange={(e) => onChange(`${from}~${e.target.value}`)} className={day} />
-        </span>
-      ) : null}
+      {/* Always laid out (hidden until Custom), so picking Custom does not shift the page. */}
+      <span className={`flex items-center gap-1.5 text-xs text-ink-mute ${custom ? '' : 'invisible'}`} aria-hidden={!custom}>
+        <input type="date" aria-label="Start date" tabIndex={custom ? 0 : -1} value={from} max={to || undefined} onChange={(e) => onChange(`${e.target.value}~${to}`)} className={day} />
+        to
+        <input type="date" aria-label="End date" tabIndex={custom ? 0 : -1} value={to} min={from || undefined} onChange={(e) => onChange(`${from}~${e.target.value}`)} className={day} />
+      </span>
     </div>
   )
 }

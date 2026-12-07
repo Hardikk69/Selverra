@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import type { Route } from '../components/Shell'
-import { Card, PageHead, Segmented, Select } from '../components/ui'
-import { CAMPAIGNS, OPEN_CAMPAIGN, SYNC } from '../data/store'
+import { Card, PageHead, PeriodChips, Segmented, type Period } from '../components/ui'
+import { CAMPAIGNS, DAILY, OPEN_CAMPAIGN, SYNC, campaignIn, periodLabel } from '../data/store'
 import type { Campaign } from '../data/types'
 import { inr, num, pct } from '../lib/format'
 
@@ -13,9 +13,9 @@ const isLeadCampaign = (c: Campaign) => c.leads !== null
 export default function Campaigns({ go }: { go: (r: Route) => void }) {
   const [tab, setTab] = useState<Tab>('active')
   const [kind, setKind] = useState<Kind>('all')
-  const [date, setDate] = useState('This month')
+  const [period, setPeriod] = useState<Period>('month')
 
-  const rows = CAMPAIGNS.filter(
+  const rows = CAMPAIGNS.map((c) => campaignIn(c, period)).filter(
     (c) =>
       (tab === 'all' || (tab === 'active' ? c.status === 'Active' : c.status === 'Paused')) &&
       (kind === 'all' || (kind === 'leads' ? isLeadCampaign(c) : !isLeadCampaign(c))),
@@ -31,7 +31,7 @@ export default function Campaigns({ go }: { go: (r: Route) => void }) {
   const value = sum('value', leadRows)
 
   const totals = [
-    { label: 'Ad spend', value: inr(sum('spend', rows)), note: `${rows.length} campaigns shown` },
+    { label: 'Ad spend', value: inr(sum('spend', rows)), note: DAILY.length || period === 'month' ? `${periodLabel(period)} · ${rows.length} campaigns` : 'this month (sync again for other dates)' },
     { label: 'Leads from ads', value: num(leads), note: `from ${leadRows.length} lead campaigns` },
     { label: 'Cost per lead', value: leads ? inr(leadSpend / leads) : '—', note: 'lead campaigns only' },
     { label: 'Visits scheduled', value: num(visits), note: 'from ad leads' },
@@ -49,12 +49,7 @@ export default function Campaigns({ go }: { go: (r: Route) => void }) {
   return (
     <>
       <PageHead title="Campaigns" sub={SYNC.live ? `Live from Meta · last sync ${SYNC.lastSync}` : 'Not connected to Meta'}>
-        <Select
-          label="Date"
-          value={date}
-          options={['This month', 'Today', 'This week', 'Last month']}
-          onChange={setDate}
-        />
+        <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
 
       <section

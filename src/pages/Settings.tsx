@@ -108,7 +108,9 @@ const DEFAULT_SECTIONS: Section[] = [
 function sectionsFor(group: string, baseRole: 'owner' | 'manager' | 'sales' | 'bdm' = 'sales'): Section[] {
   const a = { ...DEFAULT_ACCESS[group], ...DEFAULT_ACCESS[baseRole === 'manager' ? 'managers' : baseRole], ...DOC.settings.access[group] }
   const get = (k: string, fallback: boolean | string) => (group === 'owners' || baseRole === 'owner' ? (k.endsWith('.scope') ? 'Everyone' : true) : a[k] ?? fallback)
-  return DEFAULT_SECTIONS.map((s) => ({
+  // Managers never get Campaigns (server/crm.ts can()), so there is nothing to switch on.
+  const manager = group === 'managers' || baseRole === 'manager'
+  return DEFAULT_SECTIONS.filter((s) => !(manager && s.id === 'campaigns')).map((s) => ({
     ...s,
     open: !!get(`${s.id}.open`, s.open),
     scope: s.scope && { ...s.scope, value: String(get(`${s.id}.scope`, s.scope.value)) },

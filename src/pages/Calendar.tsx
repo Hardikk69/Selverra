@@ -1,9 +1,10 @@
 import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Route } from '../components/Shell'
-import { Card, PageHead, Segmented, Select, Toast } from '../components/ui'
+import { Card, DayInput, PageHead, Segmented, Select, Toast } from '../components/ui'
+import { SESSION } from '../data/auth'
 import { useCrm } from '../data/db'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, leadValues, saveTasks } from '../data/store'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, leadValues, saveTasks, taskWhen } from '../data/store'
 import {
   COLLECTIONS,
   SOURCES,
@@ -100,7 +101,12 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
     status: 'All',
     rep: 'All',
     collection: 'All',
+    from: '',
+    to: '',
   })
+  // Owner or manager changing a task on the selected day: its title, date and time.
+  const [editing, setEditing] = useState<{ id: string; title: string; date: string; at: string } | null>(null)
+  const boss = SESSION.user?.role === 'owner' || SESSION.user?.role === 'manager'
   const [over, setOver] = useState<string | null>(null)
 
   const set = (k: keyof typeof f) => (v: string) => setF((p) => ({ ...p, [k]: v }))
@@ -119,6 +125,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
       // stacked onto today's agenda.
       if (t.due === 'overdue') return false
       if (hidden.has(t.type)) return false
+      if ((f.from && dateOf(t) < f.from) || (f.to && dateOf(t) > f.to)) return false
       if (f.rep !== 'All' && t.rep !== f.rep) return false
       const l = byLead(t)
       if (!l) return true
@@ -281,6 +288,24 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
           <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
           <Select label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} onChange={set('rep')} />
           <Select label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
+          {/* Custom date range: always shown, so setting it does not move the row. Picking a start jumps there. */}
+          <div className="w-40">
+            <DayInput
+              label="From"
+              value={f.from}
+              max={f.to}
+              onChange={(d) => {
+                set('from')(d)
+                if (d) {
+                  setCursor(new Date(`${d}T00:00:00`))
+                  setSelected(d)
+                }
+              }}
+            />
+          </div>
+          <div className="w-40">
+            <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
+          </div>
         </div>
       </Card>
 
@@ -427,6 +452,73 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
                   <span className="text-[11px] text-ink-mute">
                     <span className="text-plum underline">{t.lead}</span> · {t.context} · {t.rep}
                   </span>
+                  {boss && editing?.id === t.id ? (
+                    <form
+                      className="flex flex-wrap items-end gap-1.5"
+                      onSubmit={(e) => {
+                        e.preventDefault()
+                        const title = editing.title.trim() || t.title
+                        const err = saveTasks(
+                          TASKS.map((x) => (x.id === t.id ? { ...x, title, date: editing.date, at: editing.at, ...taskWhen(editing.date, editing.at) } : x)),
+                        )
+                        if (err) return setToast(err)
+                        setEditing(null)
+                        setSelected(editing.date)
+                        setToast('Task updated.')
+                      }}
+                    >
+                      <input
+                        aria-label="Title"
+                        required
+                        value={editing.title}
+                        onChange={(e) => setEditing({ ...editing, title: e.target.value })}
+                        className="min-h-8 w-full rounded-lg border border-line bg-surface px-2 text-xs"
+                      />
+                      <input
+                        type="date"
+                        aria-label="Date"
+                        required
+                        value={editing.date}
+                        onChange={(e) => setEditing({ ...editing, date: e.target.value })}
+                        className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
+                      />
+                      <input
+                        type="time"
+                        aria-label="Time"
+                        required
+                        value={editing.at}
+                        onChange={(e) => setEditing({ ...editing, at: e.target.value })}
+                        className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
+                      />
+                      <button type="submit" className="min-h-8 cursor-pointer rounded-lg border-0 bg-ink px-3 text-xs font-semibold text-white">
+                        Save
+                      </button>
+                      <button type="button" onClick={() => setEditing(null)} className="min-h-8 cursor-pointer rounded-lg border border-line bg-surface px-3 text-xs">
+                        Cancel
+                      </button>
+                    </form>
+                  ) : boss ? (
+                    <span className="flex gap-3 text-[11px] font-semibold">
+                      <button
+                        type="button"
+                        onClick={() => setEditing({ id: t.id, title: t.title, date: dateOf(t), at: t.at ?? '11:00' })}
+                        className="cursor-pointer border-0 bg-transparent p-0 text-plum underline"
+                      >
+                        Edit
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!confirm(`Delete "${t.title}"?`)) return
+                          const err = saveTasks(TASKS.filter((x) => x.id !== t.id))
+                          setToast(err ?? `Deleted: ${t.title}`)
+                        }}
+                        className="cursor-pointer border-0 bg-transparent p-0 text-bad underline"
+                      >
+                        Delete
+                      </button>
+                    </span>
+                  ) : null}
                 </div>
               </article>
             ))

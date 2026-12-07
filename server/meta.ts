@@ -98,7 +98,10 @@ export async function fetchMeta(token: string, accountId?: string) {
     (await get('me/adaccounts', token, { fields: 'id', limit: '1' })).data?.[0]?.id
   if (!act) throw new Error('This token has no ad account. Set META_AD_ACCOUNT_ID.')
 
-  const [account, campaigns, adsets, ads, pages] = await Promise.all([
+  // Day-by-day campaign numbers, so the Campaigns page can show any date range inside the last 90 days.
+  // ponytail: 90 days caps the rows (and Worker subrequests); widen the window if older ranges are needed.
+  const day = (n: number) => new Date(Date.now() + 5.5 * 3600e3 - n * 864e5).toISOString().slice(0, 10)
+  const [account, campaigns, adsets, ads, pages, daily] = await Promise.all([
     get(act, token, { fields: 'name,account_id,currency' }),
     all(`${act}/campaigns`, token, { fields: `name,objective,effective_status,start_time,${INSIGHTS}` }),
     all(`${act}/adsets`, token, {
@@ -108,6 +111,12 @@ export async function fetchMeta(token: string, accountId?: string) {
       fields: `name,adset_id,campaign_id,effective_status,creative{title,call_to_action_type,object_type,effective_object_story_id,effective_instagram_media_id},${INSIGHTS}`,
     }),
     all('me/accounts', token, { fields: 'name,access_token,instagram_business_account{id,username}' }),
+    all(`${act}/insights`, token, {
+      level: 'campaign',
+      time_increment: '1',
+      time_range: JSON.stringify({ since: day(89), until: day(0) }),
+      fields: 'campaign_id,spend,impressions,clicks,actions',
+    }).catch(() => [] as Row[]),
   ])
 
   // Lead forms and leads need each Page's own token. One failing Page or form
@@ -149,6 +158,7 @@ export async function fetchMeta(token: string, accountId?: string) {
     campaigns,
     adsets,
     ads,
+    daily,
     pages: pages.map((p) => p.name as string),
     forms: forms.map(({ token: _t, ...f }) => f),
     leads,

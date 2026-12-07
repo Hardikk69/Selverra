@@ -16,6 +16,8 @@ export const TODAY = new Date().toLocaleDateString('en-IN', {
 
 export const LEADS: Lead[] = []
 export const CAMPAIGNS: Campaign[] = []
+/** Each campaign's Meta numbers per day, last 90 days (server/meta.ts), for date ranges on the Campaigns page. */
+export const DAILY: { campaignId: string; day: string; spend: number; impressions: number; clicks: number; leads: number }[] = []
 export const AD_SETS: AdSet[] = []
 export const TASKS: Task[] = []
 /** AI genuineness scores by lead id. src/data/score.ts fills it at startup and after each check. */
@@ -132,10 +134,14 @@ export function leadBase(createdTime: string) {
 export { saveAddedLeads, saveTasks } from './db'
 
 /**
- * A guest from an event's Excel guest-list import (Events → Import guests): no AI genuineness check, no AI replies.
+ * A guest from an event's Excel guest-list import (Events → Import guests): no AI replies (and, not being from Instagram or Facebook, no AI genuineness).
  * ponytail: known by the id the import gives (crm-<stamp>-g<row>); store a flag on the lead if that id format changes.
  */
 export const isEventImport = (l: Pick<Lead, 'id' | 'source'>) => l.source === 'Event guest' && /^crm-[0-9a-z]+-g\d+$/.test(l.id)
+/** AI genuineness is for leads from Instagram or Facebook only: forms, DMs, Messenger, comments. */
+export const aiChecks = (l: Pick<Lead, 'source'>) => /instagram|facebook/i.test(l.source)
+/** A lead's AI genuineness score, or undefined for a lead not from Instagram or Facebook. */
+export const scoreOf = (l: Pick<Lead, 'id' | 'source'>) => (aiChecks(l) ? SCORES[l.id] : undefined)
 
 /** Last 10 digits, so +91 98250 12345 and 9825012345 count as the same phone. */
 export const phoneKey = (p: string) => p.replace(/\D/g, '').slice(-10)
@@ -151,7 +157,7 @@ export const leadRow = (l: Lead) => [
   l.status, l.rep, new Date(l.created).toLocaleString('en-IN'), l.next,
   l.answers.map(([q, a]) => `${q}: ${a}`).join('\n'),
   l.thread.map((m) => `${m.me ? 'You' : l.name}: ${m.text}`).join('\n'),
-  SCORES[l.id] ? `${SCORES[l.id].label} (${SCORES[l.id].score}/100)` : 'Not checked',
+  scoreOf(l) ? `${scoreOf(l)!.label} (${scoreOf(l)!.score}/100)` : aiChecks(l) ? 'Not checked' : '',
 ]
 
 /** The Leads filters, shared by the Leads page and the export dialog. from/to are YYYY-MM-DD, used with 'Custom range'. */
@@ -224,7 +230,7 @@ export function matchesFilters(l: Lead, f: LeadFilters) {
     (f.collection === 'All' || l.collection === f.collection) &&
     (!f.category || f.category === 'All' || (l.category || 'Regular') === f.category) &&
     (!f.event || f.event === 'All' || l.event === f.event) &&
-    (!f.ai || (!!SCORES[l.id] && f.ai.split(',').includes(SCORES[l.id].label)))
+    (!f.ai || f.ai.split(',').includes(scoreOf(l)?.label ?? ''))
   )
 }
 
@@ -233,6 +239,22 @@ export const dayIso = (plusDays = 0) => {
   const d = new Date()
   d.setDate(d.getDate() + plusDays)
   return d.toLocaleDateString('en-CA')
+}
+
+/** First and last day of a period as YYYY-MM-DD; '' means open-ended. */
+export function periodRange(p: Period): [string, string] {
+  if (p.includes('~')) return p.split('~') as [string, string]
+  const today = dayIso()
+  return p === 'today' ? [today, today] : p === 'week' ? [dayIso(-6), today] : p === 'month' ? [today.slice(0, 8) + '01', today] : ['', '']
+}
+
+/** A campaign's numbers inside a period, from the daily rows; the pulled totals when there are none. */
+export function campaignIn(c: Campaign, p: Period): Campaign {
+  if (!DAILY.length) return c
+  const [from, to] = periodRange(p)
+  const ds = DAILY.filter((d) => d.campaignId === c.id && (!from || d.day >= from) && (!to || d.day <= to))
+  const sum = (k: 'spend' | 'impressions' | 'clicks' | 'leads') => ds.reduce((a, d) => a + d[k], 0)
+  return { ...c, spend: sum('spend'), impressions: sum('impressions'), clicks: sum('clicks'), leads: c.leads === null ? null : sum('leads') }
 }
 
 /** due bucket and display time for a dated task, as the dashboards and Calendar read them. */

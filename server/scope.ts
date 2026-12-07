@@ -59,7 +59,8 @@ export function scopeMeta(m: MetaData, user: { role: string; campaigns?: string[
   const ads = m.ads.filter((a) => ids.has(a.campaign_id))
   // A BDM works HNI leads from any campaign: every lead goes on to scopeCrm (server/crm.ts), which keeps
   // their own and the HNI ones. Campaign numbers stay limited to their assigned campaigns.
-  if (user.role === 'bdm') return { ...m, campaigns, adsets, ads }
+  const daily = (m.daily ?? []).filter((d) => ids.has(d.campaign_id))
+  if (user.role === 'bdm') return { ...m, campaigns, adsets, ads, daily }
   const leads = m.leads.filter((l) => setIds.has(l.adset_id) || names.has(l.campaign_name))
   // A chat folded into a visible form lead comes along with it, whatever its own guess says.
   const psids = new Set(leads.map(psidOf).filter(Boolean))
@@ -71,6 +72,7 @@ export function scopeMeta(m: MetaData, user: { role: string; campaigns?: string[
     campaigns,
     adsets,
     ads,
+    daily,
     forms: m.forms.filter((f) => formNames.has(f.name)),
     leads,
     social,

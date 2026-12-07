@@ -225,17 +225,17 @@ export default function SyncData() {
             <Select label="Campaign" value={f.campaign} options={['All campaigns', ...CAMPAIGN_NAMES]} wide onChange={set('campaign')} />
             <Select label="Ad set" value={f.adset} options={['All ad sets', ...AD_SETS]} wide onChange={set('adset')} />
             <Select label="Date" value={f.date} options={['This month', 'Today', 'This week', 'Everything', 'Custom range']} wide onChange={set('date')} />
+            <Select label="Source" value={f.source} options={['All sources', ...SOURCES]} wide onChange={set('source')} />
+            <Select label="Stage" value={f.stage} options={['All stages', ...STAGES]} wide onChange={set('stage')} />
+            <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} wide onChange={set('status')} />
+            <Select label="Salesperson" value={f.rep} options={['Everyone', ...SALESPEOPLE]} wide onChange={set('rep')} />
+            <Select label="Collection" value={f.collection} options={['All collections', ...COLLECTIONS]} wide onChange={set('collection')} />
             {f.date === 'Custom range' ? (
               <>
                 <DayInput label="From" value={f.from} max={f.to} onChange={set('from')} />
                 <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
               </>
             ) : null}
-            <Select label="Source" value={f.source} options={['All sources', ...SOURCES]} wide onChange={set('source')} />
-            <Select label="Stage" value={f.stage} options={['All stages', ...STAGES]} wide onChange={set('stage')} />
-            <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} wide onChange={set('status')} />
-            <Select label="Salesperson" value={f.rep} options={['Everyone', ...SALESPEOPLE]} wide onChange={set('rep')} />
-            <Select label="Collection" value={f.collection} options={['All collections', ...COLLECTIONS]} wide onChange={set('collection')} />
           </div>
 
           <div role="group" aria-label="File format" className="flex flex-wrap gap-2">

@@ -5,7 +5,7 @@
 import type { MetaData, Social } from '../../server/meta'
 import { attribute, DEST, psidOf } from '../../server/scope'
 import { inr } from '../lib/format'
-import { AD_SETS, CAMPAIGNS, LEADS, SYNC, leadBase as base } from './store'
+import { AD_SETS, CAMPAIGNS, DAILY, LEADS, SYNC, leadBase as base } from './store'
 import { COLLECTIONS, SOURCES, type Ad, type AdSet, type Campaign, type Lead } from './types'
 
 type Row = Record<string, any>
@@ -203,6 +203,7 @@ export async function loadMeta() {
     ),
   )
   fill(CAMPAIGNS, m.campaigns.map((c) => toCampaign(c, m.adsets, m.ads)))
+  fill(DAILY, (m.daily ?? []).map((d) => ({ campaignId: d.campaign_id, day: d.date_start, ...stats({ insights: { data: [d] } }) })))
   fill(AD_SETS, m.adsets.map((s) => toAdSet(s, m.ads)))
 
   const now = new Date()

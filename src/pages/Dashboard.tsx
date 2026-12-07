@@ -4,7 +4,8 @@ import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
-import { CAMPAIGNS, LEADS, periodLabel, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
+import { CAMPAIGNS, LEADS, OPEN_LEAD, periodLabel, TASKS, TODAY, VISITS, inPeriod, type Period as P } from '../data/store'
+import { presetLeadFilters } from './Leads'
 import { SOURCES, avatar, type Lead, type Role } from '../data/types'
 import { listUsers, SESSION, setMembers, updateUser, type User } from '../data/auth'
 import { barWidth, inr } from '../lib/format'
@@ -49,6 +50,11 @@ export default function Dashboard({
       {text}
     </a>
   )
+  /** Opens Leads filtered to this card's leads, over the period the chips show. */
+  const openLeads = (f: { stage?: string } = {}) => () => {
+    presetLeadFilters({ ...periodFilter(period), ...f })
+    go('leads')
+  }
 
   return (
     <>
@@ -83,31 +89,27 @@ export default function Dashboard({
           value={inr(spend)}
           note={metaLeads ? `${inr(spend / metaLeads)} per lead · ${won} purchased` : `${won} purchased`}
           noteTone="soft"
+          onOpen={() => go('campaigns')}
         />
         <Stat
           label="Campaigns running"
           value={running.length}
           note={`${leadCampaigns} bring leads · ${running.length - leadCampaigns} awareness only · ${CAMPAIGNS.length - running.length} paused`}
           noteTone="soft"
+          onOpen={() => go('campaigns')}
         />
-        <Card className="flex flex-col gap-2">
-          <span className="text-[13px] font-medium text-ink-mute">Leads {periodLabel(period)}</span>
-          <span className="text-4xl font-bold tracking-[-0.02em]">{inP.length}</span>
-          {link('leads', 'Open leads →')}
-        </Card>
-        <Card className="flex flex-col gap-2">
-          <span className="text-[13px] font-medium text-ink-mute">
-            Site visits scheduled {periodLabel(period)}
-          </span>
-          <span className="text-4xl font-bold tracking-[-0.02em]">{visits}</span>
-          {link('tasks', 'See visit tasks →')}
-        </Card>
-        <Card className="flex flex-col gap-2">
-          <span className="text-[13px] font-medium text-ink-mute">Not contacted yet</span>
-          <span className="text-4xl font-bold tracking-[-0.02em]">{fresh.length}</span>
-          <span className="text-[13px] text-bad">{unassigned} not assigned to anyone</span>
-          {link('leads', 'Assign now →')}
-        </Card>
+        <Stat label={`Leads ${periodLabel(period)}`} value={inP.length} onOpen={openLeads()} />
+        <Stat label={`Site visits scheduled ${periodLabel(period)}`} value={visits} onOpen={openLeads({ stage: 'Visit scheduled' })} />
+        <Stat
+          label="Not contacted yet"
+          value={fresh.length}
+          note={`${unassigned} not assigned to anyone`}
+          noteTone="bad"
+          onOpen={() => {
+            presetLeadFilters({ stage: 'New lead' })
+            go('leads')
+          }}
+        />
       </section>
 
       <section className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(380px,1fr))]">
@@ -124,6 +126,7 @@ export default function Dashboard({
                   href="#/lead"
                   onClick={(e) => {
                     e.preventDefault()
+                    OPEN_LEAD.id = v.id
                     go('lead')
                   }}
                   className="text-sm font-semibold text-ink no-underline"
@@ -240,4 +243,13 @@ function TeamsCard({ leads }: { leads: Lead[] }) {
       {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
     </Card>
   )
+}
+
+/** The Leads date filter matching a dashboard period. */
+function periodFilter(p: P) {
+  if (p.includes('~')) {
+    const [from, to] = p.split('~')
+    return { date: 'Custom range', from, to }
+  }
+  return { date: ({ today: 'Today', week: 'This week', month: 'This month' } as Record<string, string>)[p] ?? 'All time' }
 }

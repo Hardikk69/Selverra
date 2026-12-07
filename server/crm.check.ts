@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types server/crm.check.ts
 import assert from 'node:assert/strict'
 import type { MetaData } from './meta.ts'
-import { applyOps, autoAssign, fillDoc, freshDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, sheetTabs, viewDoc } from './crm.ts'
+import { applyOps, autoAssign, can, fillDoc, freshDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, sheetTabs, viewDoc } from './crm.ts'
 
 const owner = { name: 'Rushabh', role: 'owner' }
 const priya = { name: 'Priya', role: 'sales' }
@@ -256,3 +256,46 @@ console.log('crm.check: ok')
   assert.equal(Object.keys(viewDoc(t, { name: 'Kiran', role: 'manager' }).leads).length, 3)
 }
 console.log('manager team scope ok')
+
+// Call results: No reply moves the stage; Others needs a note and keeps the stage.
+const cr = freshDoc(new Date('2026-12-01T00:00:00Z'))
+applyOps(cr, [{ t: 'lead', id: 'R1', name: 'Kiran', patch: { rep: 'Priya', stage: 'Call 2' } }], owner, now)
+assert.equal(applyOps(cr, [{ t: 'call', id: 'R1', name: 'Kiran', outcome: 'Other' }], priya, now), 'Write what happened on the call.')
+assert.equal(applyOps(cr, [{ t: 'call', id: 'R1', name: 'Kiran', outcome: 'Other', note: 'Wrong number' }], priya, now), null)
+assert.equal(cr.leads.R1.stage, 'Call 2')
+assert.equal(applyOps(cr, [{ t: 'call', id: 'R1', name: 'Kiran', outcome: 'No reply' }], priya, now), null)
+assert.equal(cr.leads.R1.stage, 'No reply')
+console.log('call results ok')
+
+// Picking Call 2 on the stage bar logs that call: No answer stays on Call 2 with a task for Call 3.
+const pk = freshDoc(new Date('2026-12-01T00:00:00Z'))
+applyOps(pk, [{ t: 'lead', id: 'P1', name: 'Asha', patch: { rep: 'Priya' } }], owner, now)
+assert.equal(applyOps(pk, [{ t: 'call', id: 'P1', name: 'Asha', outcome: 'No answer', call: 2 }], priya, now), null)
+assert.equal(pk.leads.P1.stage, 'Call 2')
+assert.equal(applyOps(pk, [{ t: 'call', id: 'P1', name: 'Asha', outcome: 'Other', note: 'Busy', call: 3 }], priya, now), null)
+assert.equal(pk.leads.P1.stage, 'Call 3')
+assert.equal(applyOps(pk, [{ t: 'call', id: 'P1', name: 'Asha', outcome: 'No answer', call: 4 }], priya, now), null)
+assert.equal(pk.leads.P1.stage, 'No reply')
+console.log('stage bar call ok')
+
+// Managers never open Campaigns, even if an old saved setting says they may.
+{
+  const s = freshDoc(new Date('2026-12-01T00:00:00Z')).settings
+  s.access.managers = { ...s.access.managers, 'campaigns.open': true }
+  assert.equal(can({ name: 'Mo', role: 'manager' }, 'campaigns.open', s), false)
+  assert.equal(can({ name: 'Ag', role: 'agency' }, 'campaigns.open', s), true)
+  console.log('manager campaigns blocked ok')
+}
+
+// A salesperson logs only what was bought; a manager adds the price afterwards.
+{
+  const pd = freshDoc(new Date('2026-12-01T00:00:00Z'))
+  applyOps(pd, [{ t: 'lead', id: 'B1', name: 'Ravi', patch: { rep: 'Priya' } }], owner, now)
+  assert.equal(applyOps(pd, [{ t: 'lead', id: 'B1', patch: { stage: 'Purchased', purchase: { items: 'Ring', weight: '', amount: 0, bill: '' } } }], priya, now), null)
+  assert.equal(pd.leads.B1.purchases![0].amount, 0)
+  assert.equal(applyOps(pd, [{ t: 'price', id: 'B1', n: 0, amount: 50000 }], priya, now), 'Only the owner or a manager can price a sale.')
+  assert.equal(applyOps(pd, [{ t: 'price', id: 'B1', n: 0, amount: 50000, bill: 'SV-1' }], { name: 'Mo', role: 'manager' }, now), null)
+  assert.equal(pd.leads.B1.purchase!.amount, 50000)
+  assert.equal(applyOps(pd, [{ t: 'lead', id: 'B1', patch: { purchase: { items: 'Chain', weight: '', amount: 0, bill: '' } } }], owner, now), 'Enter what they bought and the amount.')
+  console.log('sale price ok')
+}

@@ -3,8 +3,8 @@ import { CalendarPlus, Copy } from 'lucide-react'
 import { Card, CardHead, PageHead, Pill, Select, Toast } from '../components/ui'
 import { getBatches, scheduleReengageBatch, useCrmStore } from '../data/crm'
 import { useCrm } from '../data/db'
-import { AI_LABELS, SCORES, useScores } from '../data/score'
-import { LEADS, dayIso, waLink } from '../data/store'
+import { AI_LABELS, useScores } from '../data/score'
+import { LEADS, dayIso, scoreOf, waLink } from '../data/store'
 import { COLLECTIONS, STAGES, TEMP_PILL, type Lead } from '../data/types'
 
 const TEMPLATES = [
@@ -53,7 +53,7 @@ export default function Reengagement() {
   const matching = useMemo(() => {
     return LEADS.filter((l) => {
       const st = l.stage
-      const sc = SCORES[l.id]
+      const sc = scoreOf(l)
       return (
         (stage === 'All' || st === stage) &&
         (collection === 'All' || l.collection === collection) &&

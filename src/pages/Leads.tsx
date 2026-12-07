@@ -14,7 +14,7 @@ import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
 import { AiBadge, Avatar, Card, DayInput, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
 import { can, CATEGORIES, DOC, previewSees, samePerson, useCrm } from '../data/db'
 import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
-import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, isEventImport, leadValues, managerOf, managers, matchesFilters, waLink, type LeadFilters } from '../data/store'
+import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, waLink, type LeadFilters } from '../data/store'
 import { SESSION } from '../data/auth'
 import {
   COLLECTIONS,
@@ -123,12 +123,6 @@ function FilterBar({ bar }: { bar: Bar }) {
         onChange={set('rep')}
       />
       <Select wide label="Date" value={f.date} options={['All time', 'This month', 'This week', 'Today', 'Custom range']} onChange={set('date')} />
-      {f.date === 'Custom range' ? (
-        <>
-          <DayInput label="From" value={f.from} max={f.to} onChange={set('from')} />
-          <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
-        </>
-      ) : null}
       <Select wide label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
       <Select wide label="Campaign" value={f.campaign} options={['All', ...CAMPAIGN_NAMES]} onChange={set('campaign')} />
       <Select wide label="Ad set" value={f.adset} options={['All', ...AD_SETS]} onChange={set('adset')} />
@@ -144,6 +138,12 @@ function FilterBar({ bar }: { bar: Bar }) {
         />
       ) : null}
       <MultiSelect wide label="AI genuineness" value={f.ai} options={AI_LABELS} onChange={set('ai')} />
+      {f.date === 'Custom range' ? (
+        <>
+          <DayInput label="From" value={f.from} max={f.to} onChange={set('from')} />
+          <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
+        </>
+      ) : null}
       <p className="m-0 flex min-h-10 flex-wrap items-center gap-x-3 text-[13px] text-ink-mute">
         <span>
           <strong className="font-semibold text-ink">{bar.rows.length} leads</strong> match
@@ -549,7 +549,7 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
                   key={l.id}
                   l={l}
                   v={bar.v}
-                  score={isEventImport(l) ? undefined : SCORES[l.id]}
+                  score={scoreOf(l)}
                   checked={!!picked[l.id]}
                   onToggle={toggle}
                   onOpen={openLead}
@@ -735,7 +735,7 @@ export function LeadsKanban({ go }: { go: (r: Route) => void }) {
                     key={k.id}
                     k={k}
                     v={bar.v}
-                    score={isEventImport(k) ? undefined : SCORES[k.id]}
+                    score={scoreOf(k)}
                     onOpen={openLead}
                     onDragEnd={clearOver}
                   />
