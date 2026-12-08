@@ -14,6 +14,7 @@ import Tasks from './pages/Tasks'
 
 // Daily screens load with the app; the rest load the first time they are opened.
 const Calendar = lazy(() => import('./pages/Calendar'))
+const Collections = lazy(() => import('./pages/Collections'))
 const CampaignDetail = lazy(() => import('./pages/CampaignDetail'))
 const Campaigns = lazy(() => import('./pages/Campaigns'))
 const EventDetail = lazy(() => import('./pages/Events').then((m) => ({ default: m.EventDetail })))
@@ -38,6 +39,7 @@ const ROUTES: Route[] = [
   'reports',
   'events',
   'event',
+  'collections',
 ]
 
 const routeFromHash = (): Route => {
@@ -104,6 +106,8 @@ export default function App() {
         return <EventsList go={go} />
       case 'event':
         return <EventDetail go={go} />
+      case 'collections':
+        return <Collections go={go} />
       default:
         if (role === 'bdm') return <BdmDashboard role={role} setRole={setRole} go={go} />
         if (role === 'sales') return <SalesDashboard role={role} setRole={setRole} go={go} />

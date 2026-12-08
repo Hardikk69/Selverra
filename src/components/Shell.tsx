@@ -1,5 +1,5 @@
 import { Fragment, useState, type ReactNode } from 'react'
-import { BarChart3, Bell, CalendarHeart, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, Repeat, Store } from 'lucide-react'
+import { BarChart3, Bell, CalendarHeart, Gem, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, Repeat, Store } from 'lucide-react'
 import { canAs, DOC, PREVIEW } from '../data/db'
 import { getOrders } from '../data/crm'
 import { LEADS, OPEN_LEAD, TASKS, VISITS, dayIso } from '../data/store'
@@ -45,6 +45,7 @@ export type Route =
   | 'reports'
   | 'events'
   | 'event'
+  | 'collections'
 
 type NavItem = {
   route: Route
@@ -76,7 +77,7 @@ const SECTION: Partial<Record<Route, string>> = {
 /** May this role open the screen? Re-engagement and reports are for owners and managers. */
 export const routeOpen = (role: Role, r: Route) =>
   role === 'owner' ||
-  (!((role === 'sales' || role === 'bdm') && (r === 'reengage' || r === 'reports')) &&
+  (!((role === 'sales' || role === 'bdm') && (r === 'reengage' || r === 'reports' || r === 'collections')) &&
     (!SECTION[r] || canAs(role, `${SECTION[r]}.open`) === true))
 
 function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
@@ -152,6 +153,7 @@ function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
     },
     { route: 'calendar', label: 'Calendar', icon: <IconCalendar />, section: 'Sales' },
     { route: 'visits', label: 'Studio visits', icon: <Store size={18} />, section: 'Showroom' },
+    { route: 'collections', label: 'Collections', icon: <Gem size={18} />, section: 'Showroom' },
     { route: 'campaigns', label: 'Campaigns', icon: <IconCampaigns />, also: ['campaign'], section: 'Marketing' },
     { route: 'reengage', label: 'Re-engagement', icon: <Repeat size={18} />, section: 'Marketing' },
     { route: 'events', label: 'Events', icon: <CalendarHeart size={18} />, also: ['event'], section: 'Marketing' },
