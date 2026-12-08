@@ -257,7 +257,7 @@ function applySettings() {
   const cs = state.collections
   COLLECTIONS.splice(0, COLLECTIONS.length, ...(cs ? cs.filter((c) => c.on).map((c) => c.name) : ALL_COLLECTIONS))
   // Match words: a Meta lead with no collection takes the first whose word is in its campaign, ad set or answers.
-  const ws = (cs ?? []).filter((c) => c.on).map((c) => ({ name: c.name, words: c.words.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean) }))
+  const ws = (cs ?? ALL_COLLECTIONS.map((name) => ({ name, team: '', words: name.toLowerCase(), on: true }))).filter((c) => c.on).map((c) => ({ name: c.name, words: c.words.split(',').map((w) => w.trim().toLowerCase()).filter(Boolean) }))
   if (ws.length)
     for (const l of LEADS) {
       if (l.collection !== '—') continue
