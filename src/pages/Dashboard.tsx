@@ -1,10 +1,9 @@
 import { useEffect, useState } from 'react'
-import { SlaBanner } from '../components/CrmDialogs'
 import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
-import { CAMPAIGNS, LEADS, OPEN_LEAD, periodLabel, TASKS, TODAY, VISITS, inPeriod, type Period as P } from '../data/store'
+import { CAMPAIGNS, LEADS, OPEN_LEAD, periodLabel, TODAY, VISITS, inPeriod, type Period as P } from '../data/store'
 import { presetLeadFilters } from './Leads'
 import { SOURCES, avatar, type Lead, type Role } from '../data/types'
 import { listUsers, SESSION, setMembers, updateUser, type User } from '../data/auth'
@@ -25,8 +24,6 @@ export default function Dashboard({
   const max = Math.max(...counts) || 1
   const fresh = LEADS.filter((l) => l.stage === 'New lead')
   const unassigned = fresh.filter((l) => l.rep === 'Unassigned').length
-  const overdue = TASKS.filter((t) => t.due === 'overdue' && !t.done).length
-  const unconfirmed = VISITS.filter((v) => !v.confirmed).length
   const visits = inP.filter((l) => l.stage === 'Visit scheduled').length
   const running = CAMPAIGNS.filter((c) => c.status === 'Active')
   const leadCampaigns = running.filter((c) => c.leads !== null).length
@@ -62,23 +59,6 @@ export default function Dashboard({
         <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
-      <SlaBanner onOpen={() => go('leads')} label="Review leads" />
-
-      <section
-        aria-label="Needs attention"
-        className="flex flex-wrap items-center gap-x-6 gap-y-3 rounded-[14px] border border-[#F3D3CD] bg-[#FFF4F2] px-[18px] py-3.5 text-sm"
-      >
-        <span className="font-semibold text-[#8A1F14]">Needs attention now</span>
-        <a href="#/leads" onClick={(e) => { e.preventDefault(); go('leads') }} className="text-[#5C1610]">
-          {fresh.length} new leads not called yet{unassigned ? ` · ${unassigned} waiting for a manager to assign` : ''}
-        </a>
-        <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
-          {overdue} follow-ups overdue
-        </a>
-        <a href="#/visits" onClick={(e) => { e.preventDefault(); go('visits') }} className="text-[#5C1610]">
-          {unconfirmed} studio visits today not confirmed
-        </a>
-      </section>
 
       <section
         aria-label="Key numbers"
