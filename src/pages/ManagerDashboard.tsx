@@ -2,11 +2,11 @@ import { useState } from 'react'
 import { SlaBanner } from '../components/CrmDialogs'
 import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
-import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat } from '../components/ui'
+import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
 import { LEADS, OPEN_LEAD, periodLabel, SALESPEOPLE, TASK_FOR, TASKS, VISITS, inPeriod, managerOf } from '../data/store'
-import { PREVIEW, previewSees } from '../data/db'
-import { avatar, type Role } from '../data/types'
+import { PREVIEW, previewSees, save, type Op } from '../data/db'
+import { avatar, type Lead, type Role } from '../data/types'
 import { barWidth, pct } from '../lib/format'
 
 export default function ManagerDashboard({
@@ -40,7 +40,26 @@ export default function ManagerDashboard({
   const totalLate = team.reduce((a, t) => a + t.late, 0)
   const maxLeads = Math.max(...team.map((t) => t.leads)) || 1
 
-  const unassigned = LEADS.filter((l) => l.rep === 'Unassigned')
+  const unassigned = LEADS.filter((l) => l.rep === 'Unassigned' && previewSees(l))
+  // One-time assignment: the manager hands each new lead to a salesperson. No task is made per lead.
+  const [pick, setPick] = useState<Record<string, string>>({})
+  const [toast, setToast] = useState<string | null>(null)
+  const assign = (pairs: [Lead, string][], text: string) => {
+    if (!pairs.length) return
+    const err = save(pairs.map(([l, rep]): Op => ({ t: 'lead', id: l.id, name: l.name, patch: { rep } })))
+    setToast(err ?? text)
+  }
+  // Least-loaded first, so sharing out evens the team's open new leads.
+  const shareOut = () => {
+    if (!reps.length) return
+    const load = new Map(reps.map((r) => [r, team.find((t) => t.rep === r)?.fresh ?? 0]))
+    const pairs = unassigned.map((l): [Lead, string] => {
+      const r = [...load].sort((a, b) => a[1] - b[1])[0][0]
+      load.set(r, load.get(r)! + 1)
+      return [l, r]
+    })
+    assign(pairs, `${pairs.length} leads shared out across ${reps.length} salespeople.`)
+  }
   const overdue = TASKS.filter((t) => t.due === 'overdue' && !t.done)
   const behind = [...team].sort((a, b) => b.fresh - a.fresh)[0]
 
@@ -58,7 +77,7 @@ export default function ManagerDashboard({
       >
         <span className="font-semibold text-[#8A1F14]">Needs your decision</span>
         <a href="#/leads" onClick={(e) => { e.preventDefault(); go('leads') }} className="text-[#5C1610]">
-          {unassigned.length} new leads waiting to be assigned
+          {unassigned.length} new leads waiting for you to assign
         </a>
         <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
           {totalLate} follow-ups overdue across the team
@@ -152,37 +171,72 @@ export default function ManagerDashboard({
 
       <section className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(380px,1fr))]">
         <Card className="flex flex-col gap-3">
-          <CardHead title="Waiting to be assigned" aside={`${unassigned.length} leads`} />
+          <CardHead
+            title="Assign new leads"
+            aside={
+              unassigned.length > 1 && reps.length ? (
+                <button
+                  type="button"
+                  onClick={shareOut}
+                  className="min-h-9 cursor-pointer rounded-[10px] border-0 bg-rail px-3.5 text-[13px] font-semibold text-white"
+                >
+                  Share all {unassigned.length} evenly
+                </button>
+              ) : (
+                `${unassigned.length} waiting`
+              )
+            }
+          />
           {unassigned.length === 0 ? (
             <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">Every lead has a salesperson.</p>
           ) : null}
-          {unassigned.slice(0, 8).map((l) => (
-            <div key={l.id} className="flex items-center gap-3 border-t border-line-soft py-3">
-              <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <a
-                  href="#/lead"
-                  onClick={(e) => {
-                    e.preventDefault()
-                    OPEN_LEAD.id = l.id
-                    go('lead')
-                  }}
-                  className="text-sm font-semibold text-ink no-underline"
+          {unassigned.slice(0, 12).map((l) => {
+            const to = pick[l.id] ?? ''
+            return (
+              <div key={l.id} className="flex flex-wrap items-center gap-3 border-t border-line-soft py-3">
+                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <a
+                    href="#/lead"
+                    onClick={(e) => {
+                      e.preventDefault()
+                      OPEN_LEAD.id = l.id
+                      go('lead')
+                    }}
+                    className="text-sm font-semibold text-ink no-underline"
+                  >
+                    {l.name}
+                  </a>
+                  <span className="text-[13px] text-ink-mute">
+                    {l.campaign || l.source} · {l.received}
+                  </span>
+                </div>
+                <select
+                  aria-label={`Salesperson for ${l.name}`}
+                  value={to}
+                  onChange={(e) => setPick({ ...pick, [l.id]: e.target.value })}
+                  className="min-h-10 max-w-[160px] rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
                 >
-                  {l.name}
-                </a>
-                <span className="text-[13px] text-ink-mute">
-                  {l.collection} · {l.source} · {l.received}
-                </span>
+                  <option value="">Pick salesperson</option>
+                  {reps.map((r) => (
+                    <option key={r}>{r}</option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  disabled={!to}
+                  onClick={() => assign([[l, to]], `${l.name} assigned to ${to}.`)}
+                  className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  Assign
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => go('leads')}
-                className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white"
-              >
-                Assign
-              </button>
-            </div>
-          ))}
+            )
+          })}
+          {unassigned.length > 12 ? (
+            <button type="button" onClick={() => go('leads')} className="cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] font-semibold text-plum">
+              {unassigned.length - 12} more in Leads →
+            </button>
+          ) : null}
         </Card>
 
         <Card className="flex flex-col gap-3">
@@ -205,7 +259,7 @@ export default function ManagerDashboard({
       </section>
 
       <Card className="flex flex-col gap-3">
-        <CardHead title="Today's store visits" aside={`${VISITS.length} scheduled`} />
+        <CardHead title="Today's studio visits" aside={`${VISITS.length} scheduled`} />
         {VISITS.length === 0 ? (
           <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">No visits booked today.</p>
         ) : null}
@@ -224,6 +278,7 @@ export default function ManagerDashboard({
           </div>
         ))}
       </Card>
+      {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
     </>
   )
 }

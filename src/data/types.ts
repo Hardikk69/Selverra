@@ -30,7 +30,7 @@ export const STAGE_COLOR: Record<Stage, string> = {
 export type Temp = 'Hot' | 'Warm' | 'Cold'
 export type Role = 'owner' | 'manager' | 'sales' | 'bdm'
 
-export type TaskType = 'Call' | 'Message' | 'Site visit' | 'Future contact' | 'Other'
+export type TaskType = 'Call' | 'Message' | 'Follow-up' | 'Studio visit' | 'Future contact' | 'Other'
 
 export interface Lead {
   id: string
@@ -139,7 +139,8 @@ export const TEMP_PILL: Record<Temp, string> = {
 export const TASK_CHIP: Record<TaskType, string> = {
   Call: 'bg-[#E6F3FA] text-[#0B5A80]',
   Message: 'bg-[#DDF3F1] text-[#0F5F58]',
-  'Site visit': 'bg-[#F3E8FF] text-[#6B21A8]',
+  'Follow-up': 'bg-[#FDF2DC] text-[#7A4A06]',
+  'Studio visit': 'bg-[#F3E8FF] text-[#6B21A8]',
   'Future contact': 'bg-[#FCE7F3] text-[#9D174D]',
   Other: 'bg-[#EFEEED] text-[#52504D]',
 }

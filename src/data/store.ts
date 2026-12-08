@@ -23,7 +23,7 @@ export const TASKS: Task[] = []
 /** AI genuineness scores by lead id. src/data/score.ts fills it at startup and after each check. */
 export const SCORES: Record<string, Score> = {}
 
-/** Today's store visits. */
+/** Today's studio visits. */
 export const VISITS: {
   id: string
   time: string

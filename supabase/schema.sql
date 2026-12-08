@@ -16,7 +16,7 @@ create table if not exists public.staff (
   name        text not null,
   email       text not null unique,
   phone       text,
-  role        text not null check (role in ('manager', 'sales', 'bdm')),
+  role        text not null check (role in ('owner', 'manager', 'sales', 'bdm')),
   campaigns   text[],                 -- Meta campaign ids this person may see
   active      boolean not null,
   must_change boolean not null,       -- ask for a new password at next sign-in

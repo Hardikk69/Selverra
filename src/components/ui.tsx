@@ -1,11 +1,59 @@
-import { useEffect, useRef, type ReactNode } from 'react'
-import { ShieldCheck, TriangleAlert } from 'lucide-react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChevronDown, ShieldCheck, TriangleAlert } from 'lucide-react'
 import type { Score } from '../data/score'
 import { dayIso, type Period } from '../data/store'
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
   return (
     <div className={`rounded-[14px] border border-line bg-surface p-5 ${className}`}>{children}</div>
+  )
+}
+
+/**
+ * A card that folds away behind its header's arrow; open or closed is kept per browser under `id`.
+ * Used for filter panels and long settings sections, so nobody has to scroll past what they do not need.
+ */
+export function Collapsible({
+  id,
+  title,
+  aside,
+  children,
+  className = '',
+  defaultOpen = true,
+}: {
+  id: string
+  title: ReactNode
+  /** Shown beside the title whether open or closed, e.g. a match count or a summary. */
+  aside?: ReactNode
+  children: ReactNode
+  className?: string
+  defaultOpen?: boolean
+}) {
+  const key = `fold.${id}`
+  const [open, setOpen] = useState(() => {
+    const v = localStorage.getItem(key)
+    return v === null ? defaultOpen : v === '1'
+  })
+  const toggle = () => {
+    localStorage.setItem(key, open ? '0' : '1')
+    setOpen(!open)
+  }
+  return (
+    <div className="rounded-[14px] border border-line bg-surface">
+      <div className="flex min-h-12 items-center gap-3 px-5 py-2.5">
+        <button
+          type="button"
+          onClick={toggle}
+          aria-expanded={open}
+          className="flex min-w-0 cursor-pointer items-center gap-2 border-0 bg-transparent p-0 text-left text-[14px] font-semibold text-ink"
+        >
+          <ChevronDown size={16} aria-hidden="true" className={`shrink-0 text-ink-mute transition-transform ${open ? '' : '-rotate-90'}`} />
+          {title}
+        </button>
+        {aside ? <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-x-3 text-[13px] text-ink-mute">{aside}</div> : null}
+      </div>
+      {open ? <div className={`border-t border-line-soft px-5 py-4 ${className}`}>{children}</div> : null}
+    </div>
   )
 }
 

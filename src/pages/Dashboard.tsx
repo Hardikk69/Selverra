@@ -62,7 +62,7 @@ export default function Dashboard({
         <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
-      <SlaBanner onOpen={() => go('leads')} />
+      <SlaBanner onOpen={() => go('leads')} label="Review leads" />
 
       <section
         aria-label="Needs attention"
@@ -70,13 +70,13 @@ export default function Dashboard({
       >
         <span className="font-semibold text-[#8A1F14]">Needs attention now</span>
         <a href="#/leads" onClick={(e) => { e.preventDefault(); go('leads') }} className="text-[#5C1610]">
-          {fresh.length} new leads not called yet
+          {fresh.length} new leads not called yet{unassigned ? ` · ${unassigned} waiting for a manager to assign` : ''}
         </a>
         <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
           {overdue} follow-ups overdue
         </a>
-        <a href="#/tasks" onClick={(e) => { e.preventDefault(); go('tasks') }} className="text-[#5C1610]">
-          {unconfirmed} visits today not confirmed
+        <a href="#/visits" onClick={(e) => { e.preventDefault(); go('visits') }} className="text-[#5C1610]">
+          {unconfirmed} studio visits today not confirmed
         </a>
       </section>
 
@@ -99,7 +99,7 @@ export default function Dashboard({
           onOpen={() => go('campaigns')}
         />
         <Stat label={`Leads ${periodLabel(period)}`} value={inP.length} onOpen={openLeads()} />
-        <Stat label={`Site visits scheduled ${periodLabel(period)}`} value={visits} onOpen={openLeads({ stage: 'Visit scheduled' })} />
+        <Stat label={`Studio visits scheduled ${periodLabel(period)}`} value={visits} onOpen={() => go('visits')} />
         <Stat
           label="Not contacted yet"
           value={fresh.length}
@@ -114,7 +114,7 @@ export default function Dashboard({
 
       <section className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(380px,1fr))]">
         <Card className="flex flex-col gap-3">
-          <CardHead title="Today's site visits" aside={`${VISITS.length} scheduled`} />
+          <CardHead title="Today's studio visits" aside={`${VISITS.length} scheduled`} />
           {VISITS.length === 0 ? (
             <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">No visits booked today.</p>
           ) : null}

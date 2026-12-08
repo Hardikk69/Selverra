@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Card, DayInput, PageHead, Pill, Select, Toast } from '../components/ui'
+import { Card, DayInput, Pill, Select, Toast } from '../components/ui'
 import { IconSync } from '../components/icons'
 import { ImportLeads } from '../components/LeadIO'
 import { EXPORT_COLUMNS, LEADS, SALESPEOPLE, inPeriod, leadRow, leadValues, type Period } from '../data/store'
@@ -101,10 +101,7 @@ export default function SyncData() {
 
   return (
     <>
-      <PageHead
-        title="Sync Data"
-        sub="Automatic Google Sheets backup, plus export and import of leads by campaign or any filter"
-      />
+      <p className="m-0 text-[13px] text-ink-mute">Automatic Google Sheets backup, plus export and import of leads by campaign or any filter</p>
 
       <Card className="flex flex-col gap-4">
         <header className="flex flex-wrap items-start justify-between gap-3">

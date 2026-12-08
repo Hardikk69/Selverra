@@ -1,17 +1,16 @@
 import { Fragment, useState, type ReactNode } from 'react'
-import { BarChart3, Bell, CalendarHeart, ChevronDown, History, PanelLeftClose, PanelLeftOpen, Repeat, Store, Users } from 'lucide-react'
-import { canAs, PREVIEW } from '../data/db'
+import { BarChart3, Bell, CalendarHeart, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, Repeat, Store } from 'lucide-react'
+import { canAs, DOC, PREVIEW } from '../data/db'
 import { getOrders } from '../data/crm'
 import { LEADS, OPEN_LEAD, TASKS, VISITS, dayIso } from '../data/store'
 import { logout, roleName, SESSION } from '../data/auth'
-import type { Role } from '../data/types'
+import { avatar, type Role } from '../data/types'
 import {
   IconCalendar,
   IconCampaigns,
   IconDashboard,
   IconLeads,
   IconSettings,
-  IconSync,
   IconTasks,
 } from './icons'
 import emblem from '../assets/emblem.png'
@@ -28,20 +27,20 @@ export const Tinted = ({ src, label, className }: { src: string; label?: string;
   />
 )
 
+/** The Settings tab to open next, set before go('settings'). */
+export const SETTINGS_TAB = { tab: '' }
+
 export type Route =
   | 'dashboard'
   | 'leads'
   | 'kanban'
   | 'lead'
   | 'reengage'
-  | 'activity'
   | 'campaigns'
   | 'campaign'
   | 'tasks'
   | 'calendar'
-  | 'sync'
   | 'settings'
-  | 'teams'
   | 'visits'
   | 'reports'
   | 'events'
@@ -72,12 +71,12 @@ const badge = (n: number, label: string, tone: 'blush' | 'alert') =>
 // The access section each screen belongs to (Settings → Teams & access, '<section>.open').
 const SECTION: Partial<Record<Route, string>> = {
   leads: 'leads', kanban: 'leads', lead: 'leads', calendar: 'calendar', campaigns: 'campaigns', campaign: 'campaigns',
-  tasks: 'tasks', sync: 'sync', settings: 'settings', events: 'events', event: 'events',
+  tasks: 'tasks', settings: 'settings', events: 'events', event: 'events',
 }
-/** May this role open the screen? Re-engagement, activity and reports are for owners and managers. */
+/** May this role open the screen? Re-engagement and reports are for owners and managers. */
 export const routeOpen = (role: Role, r: Route) =>
   role === 'owner' ||
-  (!((role === 'sales' || role === 'bdm') && (r === 'reengage' || r === 'activity' || r === 'reports' || r === 'teams')) &&
+  (!((role === 'sales' || role === 'bdm') && (r === 'reengage' || r === 'reports')) &&
     (!SECTION[r] || canAs(role, `${SECTION[r]}.open`) === true))
 
 function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
@@ -108,7 +107,7 @@ function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
           section: 'Sales',
         },
         { route: 'calendar', label: 'My calendar', icon: <IconCalendar />, section: 'Sales' },
-        { route: 'visits', label: 'Store visits', icon: <Store size={18} />, section: 'Showroom' },
+        { route: 'visits', label: 'Studio visits', icon: <Store size={18} />, section: 'Showroom' },
       ],
       foot: [{ route: 'settings', label: 'Settings', icon: <IconSettings /> }],
     }
@@ -127,7 +126,7 @@ function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
           section: 'Sales',
         },
         { route: 'calendar', label: 'Calendar', icon: <IconCalendar />, section: 'Sales' },
-        { route: 'visits', label: 'Store visits', icon: <Store size={18} />, section: 'Showroom' },
+        { route: 'visits', label: 'Studio visits', icon: <Store size={18} />, section: 'Showroom' },
         { route: 'events', label: 'Events', icon: <CalendarHeart size={18} />, also: ['event'], section: 'Events' },
         { route: 'campaigns', label: 'Campaigns', icon: <IconCampaigns />, also: ['campaign'], section: 'Marketing' },
       ],
@@ -152,18 +151,13 @@ function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
       section: 'Sales',
     },
     { route: 'calendar', label: 'Calendar', icon: <IconCalendar />, section: 'Sales' },
-    { route: 'visits', label: 'Store visits', icon: <Store size={18} />, section: 'Showroom' },
+    { route: 'visits', label: 'Studio visits', icon: <Store size={18} />, section: 'Showroom' },
     { route: 'campaigns', label: 'Campaigns', icon: <IconCampaigns />, also: ['campaign'], section: 'Marketing' },
     { route: 'reengage', label: 'Re-engagement', icon: <Repeat size={18} />, section: 'Marketing' },
     { route: 'events', label: 'Events', icon: <CalendarHeart size={18} />, also: ['event'], section: 'Marketing' },
     { route: 'reports', label: 'Reports', icon: <BarChart3 size={18} />, section: 'Insights' },
-    { route: 'activity', label: 'Activity log', icon: <History size={18} />, section: 'Insights' },
-    { route: 'teams', label: 'Team', icon: <Users size={18} />, section: 'Team' },
   ]
-  const foot: NavItem[] = [
-    { route: 'sync', label: 'Sync Data', icon: <IconSync /> },
-    { route: 'settings', label: 'Settings', icon: <IconSettings /> },
-  ]
+  const foot: NavItem[] = [{ route: 'settings', label: 'Settings', icon: <IconSettings /> }]
   return { main, foot }
 }
 
@@ -222,7 +216,6 @@ export function Shell({
   children: ReactNode
 }) {
   const { main, foot } = navFor(role)
-  const me = SESSION.user!
   // Sidebar sections folded away, kept per browser.
   const [folded, setFolded] = useState<string[]>(() => {
     try {
@@ -242,20 +235,18 @@ export function Shell({
     setFolded(next)
     localStorage.setItem('nav.folded', JSON.stringify(next))
   }
-  // Owner previewing another role: say so, so nobody mistakes the preview for their real access.
-  const previewing = role !== me.role
   return (
     <div className="flex min-h-screen bg-ground">
       <nav
         aria-label="Main menu"
         className={`box-border flex h-screen shrink-0 flex-col gap-0.5 overflow-y-auto bg-rail p-2 sticky top-0 transition-[width] ${mini ? 'w-[60px]' : 'w-[220px]'}`}
       >
-        <div className={`flex items-center gap-3 pt-2 pb-4 ${mini ? 'flex-col px-0' : 'px-2.5'}`}>
-          <Tinted src={emblem} label={mini ? 'Selverra' : undefined} className="h-10 w-5 bg-blush" />
+        <div className={`flex items-center gap-2.5 pt-1.5 pb-3 ${mini ? 'flex-col px-0' : 'px-2.5'}`}>
+          <Tinted src={emblem} label={mini ? 'Selverra' : undefined} className="h-8 w-4 bg-blush" />
           {mini ? null : (
-            <div className="flex flex-col gap-1.5">
-              <Tinted src={wordmark} label="Selverra" className="h-[13px] w-[94px] bg-white" />
-              <span className="text-[11px] tracking-[0.18em] text-rail-mute uppercase">Leads CRM</span>
+            <div className="flex flex-col gap-1">
+              <Tinted src={wordmark} label="Selverra" className="h-[11px] w-[80px] bg-white" />
+              <span className="text-[10px] tracking-[0.18em] text-rail-mute uppercase">Leads CRM</span>
             </div>
           )}
           <button
@@ -302,27 +293,10 @@ export function Shell({
           </div>
         ) : null}
 
-        <div className={`flex flex-col gap-0.5 px-2.5 pt-2 pb-0.5 ${mini ? 'hidden' : ''} ${foot.length ? '' : 'mt-auto border-t border-white/10'}`}>
-          <span className="truncate text-[13px] font-semibold text-white" title={me.email}>
-            {me.name}
-          </span>
-          <span className="text-xs text-rail-mute">
-            {previewing ? `${roleName(me.role)} · previewing as ${roleName(role)}${PREVIEW.name ? ` (${PREVIEW.name})` : ""}` : `${roleName(me.role)} · ${SCOPE[role]}`}
-          </span>
-        </div>
+        <ProfileCard role={role} mini={mini} go={go} withTop={!foot.length} />
       </nav>
 
       <main className="box-border flex min-w-0 flex-1 flex-col gap-5 p-5">
-        <div className="-mb-2 flex justify-end gap-2">
-          <Alerts go={go} />
-          <button
-            type="button"
-            onClick={() => logout()}
-            className="min-h-9 shrink-0 cursor-pointer rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-ink hover:bg-ground"
-          >
-            Sign out
-          </button>
-        </div>
         {children}
       </main>
     </div>
@@ -330,20 +304,87 @@ export function Shell({
 }
 
 /**
- * What needs someone now, from the data this user can see: new HNI leads today, store visits within
- * two hours still unconfirmed, and custom orders ready or due within two days.
+ * The signed-in person's card at the foot of the sidebar: who they are, their alerts, and sign out.
+ * Owners previewing another role see that said, so nobody mistakes the preview for their real access.
  */
-function alertsNow() {
-  const out: { id: string; lead: string; text: string }[] = []
+function ProfileCard({ role, mini, go, withTop }: { role: Role; mini: boolean; go: (r: Route) => void; withTop: boolean }) {
+  const me = SESSION.user!
+  const [initials, bg] = avatar(me.name)
+  const previewing = role !== me.role
+  return (
+    <div className={`flex flex-col gap-2 pt-2 ${withTop ? 'mt-auto border-t border-white/10' : ''}`}>
+      <div className={`flex items-center gap-2.5 rounded-2xl bg-white/[0.07] ring-1 ring-white/10 ${mini ? 'flex-col p-1.5' : 'p-2'}`}>
+        <span
+          aria-hidden="true"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold text-white shadow-[inset_0_0_0_1px_rgba(255,255,255,0.25)]"
+          style={{ background: bg }}
+          title={mini ? `${me.name} · ${roleName(me.role)}` : undefined}
+        >
+          {initials}
+        </span>
+        {mini ? null : (
+          <span className="flex min-w-0 flex-1 flex-col leading-tight">
+            <span className="truncate text-[13px] font-semibold text-white" title={me.email}>
+              {me.name}
+            </span>
+            <span className="truncate text-[11px] text-rail-mute" title={SCOPE[role]}>
+              {previewing ? `Previewing ${roleName(role)}${PREVIEW.name ? ` (${PREVIEW.name})` : ''}` : roleName(me.role)}
+            </span>
+          </span>
+        )}
+        <span className={`flex shrink-0 items-center gap-0.5 ${mini ? 'flex-col' : ''}`}>
+          <Alerts go={go} mini={mini} />
+          <button
+            type="button"
+            onClick={() => logout()}
+            aria-label="Sign out"
+            title="Sign out"
+            className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent text-rail-mute hover:bg-white/10 hover:text-white"
+          >
+            <LogOut size={15} />
+          </button>
+        </span>
+      </div>
+    </div>
+  )
+}
+
+type Alert = { id: string; text: string; lead?: string; route?: Route }
+
+/**
+ * What needs this person now, from the data they can see. Everyone: new HNI leads today, studio visits
+ * within two hours still unconfirmed, custom orders ready or due within two days, overdue follow-ups.
+ * Managers: new leads waiting to be assigned. Owners: leads past the assignment alert time.
+ * Salespeople: new leads given to them and tasks due within the hour.
+ */
+function alertsNow(): Alert[] {
+  const out: Alert[] = []
+  const me = SESSION.user!
   const now = new Date()
   const hm = (d: Date) => d.toTimeString().slice(0, 5)
+  const plural = (n: number, one: string, many = one + 's') => `${n} ${n === 1 ? one : many}`
+  const waiting = LEADS.filter((l) => l.rep === 'Unassigned' && l.stage === 'New lead')
+  if (me.role === 'manager' && waiting.length)
+    out.push({ id: 'assign', route: 'dashboard', text: `${plural(waiting.length, 'new lead')} waiting for you to assign` })
+  if (me.role === 'owner') {
+    const a = DOC.settings.assign
+    const late = waiting.filter((l) => now.getTime() - new Date(l.created).getTime() > a.slaMins * 60e3).length
+    if (late) out.push({ id: 'sla', route: 'leads', text: `${plural(late, 'lead')} unassigned for over ${a.slaMins} minutes` })
+  }
+  if (me.role === 'sales' || me.role === 'bdm') {
+    const fresh = LEADS.filter((l) => l.rep === me.name && l.stage === 'New lead').length
+    if (fresh) out.push({ id: 'fresh', route: 'leads', text: `${plural(fresh, 'new lead')} given to you, not contacted yet` })
+    const soonTask = hm(new Date(now.getTime() + 3600e3))
+    const due = TASKS.filter((t) => !t.done && t.rep === me.name && t.date === dayIso() && t.at && t.at >= hm(now) && t.at <= soonTask).length
+    if (due) out.push({ id: 'due', route: 'tasks', text: `${plural(due, 'task')} due within the hour` })
+  }
   for (const l of LEADS)
     if (l.when === 'today' && (l.category === 'HNI' || l.category === 'Ultra HNI'))
       out.push({ id: `hni-${l.id}`, lead: l.id, text: `New ${l.category} lead: ${l.name} (${l.rep})` })
   const soon = hm(new Date(now.getTime() + 2 * 3600e3))
   for (const v of VISITS)
     if (!v.confirmed && !v.arrived && !v.noShow && v.time >= hm(now) && v.time <= soon)
-      out.push({ id: `visit-${v.id}`, lead: v.id, text: `Visit at ${v.time} not confirmed: ${v.name}` })
+      out.push({ id: `visit-${v.id}`, route: 'visits', text: `Studio visit at ${v.time} not confirmed: ${v.name}` })
   const names = new Map(LEADS.map((l) => [l.id, l.name]))
   for (const o of getOrders())
     if (names.has(o.leadId) && o.stage !== 'Delivered' && (o.stage === 'Ready for Pickup' || (o.dueDate && o.dueDate <= dayIso(2))))
@@ -351,24 +392,31 @@ function alertsNow() {
         id: `order-${o.id}`, lead: o.leadId,
         text: `${o.stage === 'Ready for Pickup' ? 'Ready for pickup' : `Due ${o.dueDate}`}: ${o.title} for ${names.get(o.leadId)}`,
       })
-  // One line for all of them, so a backlog does not bury the rest; it opens Tasks.
-  const late = TASKS.filter((t) => !t.done && t.due === 'overdue' && t.rep === SESSION.user?.name).length
-  if (late) out.push({ id: 'overdue', lead: '', text: `${late} overdue follow-up${late > 1 ? 's' : ''}` })
+  // One line for all of them, so a backlog does not bury the rest. Owners and managers see their whole team's.
+  const late = TASKS.filter((t) => !t.done && t.due === 'overdue' && (me.role === 'owner' || me.role === 'manager' || t.rep === me.name)).length
+  if (late) out.push({ id: 'overdue', route: 'tasks', text: `${plural(late, 'overdue follow-up')}` })
   return out
 }
 
-function Alerts({ go }: { go: (r: Route) => void }) {
+function Alerts({ go, mini }: { go: (r: Route) => void; mini: boolean }) {
   const list = alertsNow()
   return (
-    <details className="relative">
+    <details className="group">
       <summary
-        aria-label={`Alerts: ${list.length}`}
-        className="flex min-h-9 cursor-pointer list-none items-center gap-1.5 rounded-[10px] border border-line bg-surface px-3 text-[13px] font-semibold text-ink [&::-webkit-details-marker]:hidden"
+        aria-label={`Notifications: ${list.length}`}
+        title="Notifications"
+        className="relative flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full text-rail-mute hover:bg-white/10 hover:text-white group-open:bg-white/10 group-open:text-white [&::-webkit-details-marker]:hidden"
       >
         <Bell size={15} />
-        {list.length ? <span className="rounded-full bg-plum px-1.5 text-[11px] text-white">{list.length}</span> : null}
+        {list.length ? (
+          <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-blush px-1 text-center text-[10px] leading-4 font-semibold text-rail">
+            {list.length}
+          </span>
+        ) : null}
       </summary>
-      <div className="absolute right-0 z-50 mt-2 w-[340px] max-w-[90vw] rounded-xl border border-line bg-surface p-2 shadow-xl">
+      {/* Fixed, so the sidebar's scroll box does not clip it. */}
+      <div className={`fixed bottom-3 z-50 max-h-[70vh] w-[340px] max-w-[90vw] overflow-y-auto rounded-xl border border-line bg-surface p-2 shadow-xl ${mini ? 'left-[68px]' : 'left-[228px]'}`}>
+        <p className="m-0 px-2.5 pt-1 pb-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase">Needs your attention</p>
         {list.length ? (
           list.map((a) => (
             <button
@@ -376,7 +424,7 @@ function Alerts({ go }: { go: (r: Route) => void }) {
               type="button"
               onClick={(e) => {
                 e.currentTarget.closest('details')?.removeAttribute('open')
-                if (!a.lead) return go('tasks')
+                if (!a.lead) return go(a.route ?? 'tasks')
                 OPEN_LEAD.id = a.lead
                 go('lead')
               }}

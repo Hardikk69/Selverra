@@ -79,7 +79,7 @@ export default function BdmDashboard({ role, setRole, go }: { role: Role; setRol
           note={waiting.length ? 'Unassigned or not contacted' : 'All contacted'}
           noteTone={waiting.length ? 'bad' : 'good'}
         />
-        <Stat label="HNI store visits today" value={String(hniVisits.length)} note={hniVisits.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'} noteTone="soft" />
+        <Stat label="HNI studio visits today" value={String(hniVisits.length)} note={hniVisits.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'} noteTone="soft" />
         <Stat label="HNI sales value" value={inr(rows[0].value + rows[1].value)} note={`${rows[0].sales + rows[1].sales} bought`} noteTone="good" />
       </section>
 

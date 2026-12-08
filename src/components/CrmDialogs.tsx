@@ -3,8 +3,8 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { DOC, OUTCOMES, purchasesOf, save, type Op } from '../data/db'
 import { SESSION } from '../data/auth'
-import { LEADS, SALESPEOPLE, dayIso, waLink } from '../data/store'
-import { COLLECTIONS, SOURCES, STAGES, type Lead, type Stage, type TaskType } from '../data/types'
+import { LEADS, SALESPEOPLE, dayIso, taskWhen, waLink } from '../data/store'
+import { COLLECTIONS, SOURCES, STAGES, type Lead, type Stage, type Task, type TaskType } from '../data/types'
 import { Modal } from './LeadIO'
 import { Segmented } from './ui'
 
@@ -647,44 +647,102 @@ export function CallDialog({
   )
 }
 
-const TYPES: TaskType[] = ['Call', 'Message', 'Site visit', 'Future contact', 'Other']
+/** What a hand-made task can be. Visits and future contacts come from the lead's stage, not from here. */
+export const TASK_TYPES: TaskType[] = ['Call', 'Message', 'Follow-up']
 
-/** A hand-made task for this lead. */
-export function TaskDialog({ lead, onClose, onDone, assign }: { lead: Lead; onClose: () => void; onDone: (msg: string) => void; assign: boolean }) {
-  const [f, setF] = useState({ type: 'Call' as TaskType, title: '', date: dayIso(), at: '11:00', rep: lead.rep === 'Unassigned' ? SESSION.user!.name : lead.rep })
+/** The next round hour from now, as HH:MM: a sensible default due time. */
+const nextHour = () => `${String(Math.min(new Date().getHours() + 1, 23)).padStart(2, '0')}:00`
+
+/**
+ * Add a task, or edit one (`task`). A lead is optional: a task can be any call, message or follow-up.
+ * `lead` fixes the lead (opened from a lead's page); `rep` picks who it is for (the team dashboard's "+ Task").
+ */
+export function TaskDialog({
+  lead,
+  task,
+  rep,
+  onClose,
+  onDone,
+  assign,
+}: {
+  lead?: Lead
+  task?: Task
+  rep?: string
+  onClose: () => void
+  onDone: (msg: string) => void
+  assign: boolean
+}) {
+  const me = SESSION.user!.name
+  const [f, setF] = useState(() =>
+    task
+      ? { type: task.type, title: task.title, lead: task.lead, context: task.context, date: task.date ?? dayIso(), at: task.at ?? '11:00', rep: task.rep, urgent: !!task.urgent }
+      : {
+          type: 'Call' as TaskType,
+          title: '',
+          lead: lead?.name ?? '',
+          context: '',
+          date: dayIso(),
+          at: nextHour(),
+          rep: rep || (lead && lead.rep !== 'Unassigned' ? lead.rep : me),
+          urgent: false,
+        },
+  )
   const [err, setErr] = useState('')
+  const types = task && !TASK_TYPES.includes(task.type) ? [...TASK_TYPES, task.type] : TASK_TYPES
   const submit = (e: FormEvent) => {
     e.preventDefault()
-    const task = {
-      id: `t${Date.now().toString(36)}`, type: f.type, title: f.title.trim() || `${f.type}: ${lead.name}`, lead: lead.name, leadId: lead.id,
-      context: '', rep: assign ? f.rep : SESSION.user!.name, done: false, date: f.date, at: f.at,
+    const l = lead ?? LEADS.find((x) => x.name === f.lead.trim())
+    const title = f.title.trim() || (l ? `${f.type}: ${l.name}` : '')
+    if (!title) return setErr('Say what needs doing.')
+    const next: Task = {
+      ...(task ?? { id: `t${Date.now().toString(36)}`, done: false, due: 'today', time: '' }),
+      type: f.type,
+      title,
+      lead: l?.name ?? f.lead.trim(),
+      leadId: l?.id,
+      context: f.context.trim(),
+      rep: assign ? f.rep : (task?.rep ?? me),
+      date: f.date,
+      at: f.at,
+      urgent: f.urgent,
+      ...taskWhen(f.date, f.at),
     }
-    const error = save([{ t: 'task', task }])
+    const error = save([{ t: 'task', task: next }])
     if (error) return setErr(error)
-    onDone(`Task added for ${f.date} at ${f.at}.`)
+    onDone(task ? 'Task updated.' : `Task added${next.rep === me ? '' : ` for ${next.rep}`}, ${f.date === dayIso() ? 'today' : f.date} at ${f.at}.`)
   }
   return (
-    <Modal title={`Task for ${lead.name}`} onClose={onClose}>
+    <Modal title={task ? 'Edit task' : lead ? `Task for ${lead.name}` : 'New task'} onClose={onClose}>
       <form onSubmit={submit} className="grid grid-cols-2 gap-3">
-        <label className={LABEL}>
-          Type
-          <select className={INPUT} value={f.type} onChange={(e) => setF({ ...f, type: e.target.value as TaskType })}>
-            {TYPES.map((t) => (
-              <option key={t}>{t}</option>
-            ))}
-          </select>
-        </label>
-        <label className={LABEL}>
-          For
-          <select className={INPUT} value={f.rep} disabled={!assign} onChange={(e) => setF({ ...f, rep: e.target.value })}>
-            {[...new Set([f.rep, ...SALESPEOPLE])].map((s) => (
-              <option key={s}>{s}</option>
-            ))}
-          </select>
-        </label>
+        <fieldset className="col-span-2 m-0 flex flex-col gap-1 border-0 p-0">
+          <legend className="mb-1 p-0 text-xs font-medium text-ink-mute">Type</legend>
+          <Segmented label="Task type" value={f.type} onChange={(type) => setF({ ...f, type })} options={types.map((t) => ({ id: t, label: t }))} />
+        </fieldset>
         <label className={`${LABEL} col-span-2`}>
           What to do
-          <input className={INPUT} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder={`${f.type}: ${lead.name}`} />
+          <input
+            className={INPUT}
+            autoFocus
+            value={f.title}
+            onChange={(e) => setF({ ...f, title: e.target.value })}
+            placeholder={f.lead ? `${f.type}: ${f.lead}` : 'e.g. Call back about the bridal set price'}
+          />
+        </label>
+        <label className={`${LABEL} col-span-2`}>
+          Lead (optional)
+          <input
+            className={INPUT}
+            list="task-leads"
+            disabled={!!lead}
+            value={f.lead}
+            onChange={(e) => setF({ ...f, lead: e.target.value })}
+            placeholder="Type a name, or leave empty"
+          />
+          <datalist id="task-leads">
+            {LEADS.map((l) => (
+              <option key={l.id} value={l.name} />
+            ))}
+          </datalist>
         </label>
         <label className={LABEL}>
           Date
@@ -694,13 +752,37 @@ export function TaskDialog({ lead, onClose, onDone, assign }: { lead: Lead; onCl
           Time
           <input type="time" className={INPUT} required value={f.at} onChange={(e) => setF({ ...f, at: e.target.value })} />
         </label>
+        <label className={LABEL}>
+          For
+          <select className={INPUT} value={f.rep} disabled={!assign} onChange={(e) => setF({ ...f, rep: e.target.value })}>
+            {[...new Set([me, f.rep, ...SALESPEOPLE])].map((s) => (
+              <option key={s} value={s}>
+                {s === me ? `${s} (me)` : s}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex min-h-10 cursor-pointer items-center gap-2 self-end text-[13px] text-ink-soft">
+          <input type="checkbox" checked={f.urgent} onChange={(e) => setF({ ...f, urgent: e.target.checked })} className="h-4 w-4 accent-bad" />
+          High priority
+        </label>
+        <label className={`${LABEL} col-span-2`}>
+          Notes
+          <textarea
+            rows={2}
+            className={`${INPUT} py-2`}
+            value={f.context}
+            onChange={(e) => setF({ ...f, context: e.target.value })}
+            placeholder="Anything they should know before doing it"
+          />
+        </label>
         {err ? (
           <p role="alert" className="col-span-2 m-0 text-sm text-bad">
             {err}
           </p>
         ) : null}
         <div className="col-span-2">
-          <Buttons label="Add task" onClose={onClose} />
+          <Buttons label={task ? 'Save task' : 'Add task'} onClose={onClose} />
         </div>
       </form>
     </Modal>
@@ -708,7 +790,7 @@ export function TaskDialog({ lead, onClose, onDone, assign }: { lead: Lead; onCl
 }
 
 /** Owner and manager alert: leads nobody has picked up within the alert time. */
-export function SlaBanner({ onOpen }: { onOpen: () => void }) {
+export function SlaBanner({ onOpen, label = 'Assign now' }: { onOpen: () => void; label?: string }) {
   const a = DOC.settings.assign
   const late = LEADS.filter(
     (l) => l.rep === 'Unassigned' && l.created >= a.since && Date.now() - new Date(l.created).getTime() > a.slaMins * 60e3,
@@ -720,7 +802,7 @@ export function SlaBanner({ onOpen }: { onOpen: () => void }) {
         <strong>{late} {late === 1 ? 'lead has' : 'leads have'}</strong> waited over {a.slaMins} minutes with nobody assigned.
       </span>
       <button type="button" onClick={onOpen} className="min-h-9 cursor-pointer rounded-lg border-0 bg-[#9A2A1C] px-3 text-[13px] font-semibold text-white">
-        Assign now
+        {label}
       </button>
     </div>
   )

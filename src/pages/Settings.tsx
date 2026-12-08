@@ -1,11 +1,15 @@
-import { useState } from 'react'
-import { Card, PageHead, Segmented } from '../components/ui'
-import type { Route } from '../components/Shell'
+import { lazy, Suspense, useState } from 'react'
+import { Card, Collapsible, PageHead, Segmented } from '../components/ui'
+import { SETTINGS_TAB, type Route } from '../components/Shell'
+import { SESSION } from '../data/auth'
 import { getTeams, useCrmStore } from '../data/crm'
-import { DEFAULT_ACCESS, DOC, save } from '../data/db'
+import { can, DEFAULT_ACCESS, DOC, save } from '../data/db'
 import { Collections, Connections, LeadAssignment, PipelineStages, SaveBar } from './SettingsTabs'
 
-type Tab = 'access' | 'stages' | 'assignment' | 'collections' | 'connections'
+const SyncData = lazy(() => import('./SyncData'))
+const Teams = lazy(() => import('./Teams'))
+
+type Tab = 'access' | 'team' | 'stages' | 'assignment' | 'collections' | 'connections' | 'sync'
 
 /** One switchable action inside a page section. */
 type Action = { id: string; label: string; hint: string; on: boolean }
@@ -155,24 +159,16 @@ function SectionCard({
     : `${section.scope ? `${section.scope.value} · ` : ''}${allowed} of ${section.actions.length} actions allowed`
 
   return (
-    <Card className="p-0">
-      <div className="flex items-start justify-between gap-4 px-5 py-4">
-        <div>
-          <h3 className="m-0 text-[15px] font-semibold">{section.name}</h3>
-          <p className="mt-0.5 mb-0 text-[13px] text-ink-mute">{summary}</p>
+    <Collapsible id={`perm.${section.id}`} title={section.name} aside={summary} defaultOpen={false} className="p-0!">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5">
+        <div className="min-w-0">
+          <div className="text-[13px] font-medium">Open {section.name}</div>
+          <div className="text-xs text-ink-mute">Off hides it from this team's side bar</div>
         </div>
-        <Check
-          on={section.open}
-          onChange={(v) => onChange({ ...section, open: v })}
-          label={`Can open ${section.name}`}
-        />
+        <Check on={section.open} onChange={(v) => onChange({ ...section, open: v })} label={section.open ? 'Allowed' : 'Not allowed'} />
       </div>
 
-      {!section.open ? (
-        <p className="m-0 border-t border-line-soft px-5 py-3.5 text-[13px] text-ink-mute">
-          Hidden from this team. It will not appear in their side bar.
-        </p>
-      ) : (
+      {section.open ? (
         <>
           {section.scope ? (
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft px-5 py-3.5">
@@ -183,9 +179,7 @@ function SectionCard({
               <select
                 aria-label={section.scope.label}
                 value={section.scope.value}
-                onChange={(e) =>
-                  onChange({ ...section, scope: { ...section.scope!, value: e.target.value } })
-                }
+                onChange={(e) => onChange({ ...section, scope: { ...section.scope!, value: e.target.value } })}
                 className="min-h-10 w-[172px] rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
               >
                 {section.scope.options.map((o) => (
@@ -196,36 +190,35 @@ function SectionCard({
           ) : null}
 
           {section.actions.map((a) => (
-            <div
-              key={a.id}
-              className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft px-5 py-3.5"
-            >
+            <div key={a.id} className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft px-5 py-3.5">
               <div className="min-w-0">
                 <div className="text-[13px] font-medium">{a.label}</div>
                 <div className="text-xs text-ink-mute">{a.hint}</div>
               </div>
               <Check
                 on={a.on}
-                onChange={(v) =>
-                  onChange({
-                    ...section,
-                    actions: section.actions.map((x) => (x.id === a.id ? { ...x, on: v } : x)),
-                  })
-                }
+                onChange={(v) => onChange({ ...section, actions: section.actions.map((x) => (x.id === a.id ? { ...x, on: v } : x)) })}
                 label={a.on ? 'Allowed' : 'Not allowed'}
               />
             </div>
           ))}
         </>
-      )}
-    </Card>
+      ) : null}
+    </Collapsible>
   )
 }
 
-export default function Settings({ go }: { go: (r: Route) => void }) {
+export default function Settings(_: { go: (r: Route) => void }) {
   useCrmStore()
   const teams = getTeams()
-  const [tab, setTab] = useState<Tab>('access')
+  const [tab, setTab] = useState<Tab>(() => {
+    const t = SETTINGS_TAB.tab as Tab
+    SETTINGS_TAB.tab = ''
+    return t || 'access'
+  })
+  const role = SESSION.user!.role
+  const staff = role === 'owner' || role === 'manager'
+  const syncOk = role === 'owner' || can('sync.open') === true
   const [group, setGroup] = useState(() => teams[2]?.id ?? teams[0]?.id ?? 'sales')
   const active = teams.find((g) => g.id === group) ?? teams[0]
   const [sections, setSections] = useState(() => sectionsFor(active.id, active.baseRole))
@@ -242,11 +235,13 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
         value={tab}
         onChange={setTab}
         options={[
-          { id: 'access', label: 'Access & permissions' },
-          { id: 'stages', label: 'Pipeline stages' },
-          { id: 'assignment', label: 'Lead assignment' },
-          { id: 'collections', label: 'Collections' },
-          { id: 'connections', label: 'Connections' },
+          { id: 'access' as Tab, label: 'Access & permissions' },
+          ...(staff ? [{ id: 'team' as Tab, label: 'Team' }] : []),
+          { id: 'stages' as Tab, label: 'Pipeline stages' },
+          { id: 'assignment' as Tab, label: 'Lead assignment' },
+          { id: 'collections' as Tab, label: 'Collections' },
+          { id: 'connections' as Tab, label: 'Connections' },
+          ...(syncOk ? [{ id: 'sync' as Tab, label: 'Sync Data' }] : []),
         ]}
       />
 
@@ -278,7 +273,7 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
             })}
             <button
               type="button"
-              onClick={() => go('teams')}
+              onClick={() => setTab('team')}
               className="cursor-pointer rounded-xl border border-dashed border-line px-4 py-3 text-[13px] font-medium text-plum hover:border-[#DCD5D1]"
             >
               Manage teams &amp; roles →
@@ -293,7 +288,7 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
               </div>
               <button
                 type="button"
-                onClick={() => go('teams')}
+                onClick={() => setTab('team')}
                 className="min-h-9 cursor-pointer rounded-lg border border-line bg-surface px-3 text-xs font-semibold text-ink-soft"
               >
                 Manage people in Team
@@ -330,7 +325,11 @@ export default function Settings({ go }: { go: (r: Route) => void }) {
       {tab === 'stages' ? <PipelineStages /> : null}
       {tab === 'assignment' ? <LeadAssignment /> : null}
       {tab === 'collections' ? <Collections /> : null}
-      {tab === 'connections' ? <Connections onOpenSync={() => go('sync')} /> : null}
+      {tab === 'connections' ? <Connections onOpenSync={() => setTab('sync')} /> : null}
+      <Suspense fallback={<p className="m-0 text-sm text-ink-mute">Loading…</p>}>
+        {tab === 'team' && staff ? <Teams /> : null}
+        {tab === 'sync' && syncOk ? <SyncData /> : null}
+      </Suspense>
     </>
   )
 }

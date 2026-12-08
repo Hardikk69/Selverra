@@ -2,7 +2,7 @@
 // product wishlist, occasions & LTV, price estimates, custom orders,
 // re-engagement batches, and the activity/audit log.
 import { useSyncExternalStore } from 'react'
-import { COLLECTIONS, STAGES, STAGE_COLOR, type Stage } from './types'
+import { COLLECTIONS, STAGES, STAGE_COLOR, type Lead, type Stage } from './types'
 import { DOC, onDoc, save } from './db'
 import { LEADS, MEMBERS, TASKS, dayIso, saveTasks, taskWhen } from './store'
 
@@ -516,32 +516,44 @@ export function scheduleOccasionTask(leadName: string, occasionLabel: string, da
   return finalDate
 }
 
+/** A re-engagement message for one lead: {name} is their first name, {collection} what they looked at, {rep} their salesperson. */
+export const fillTemplate = (text: string, l: Pick<Lead, 'name' | 'collection' | 'rep'>) =>
+  text
+    .replaceAll('{name}', l.name.trim().split(/\s+/)[0] || 'there')
+    .replaceAll('{collection}', !l.collection || l.collection === '—' ? 'signature' : l.collection)
+    .replaceAll('{rep}', l.rep && l.rep !== 'Unassigned' ? l.rep.split(/\s+/)[0] : 'the Selverra team')
+
 export function scheduleReengageBatch(
   name: string,
   occasion: string,
   template: string,
   leadIds: string[],
   date: string,
+  /** Spread the tasks evenly over this many days from date, so reps are not flooded on one day. */
+  spreadDays = 1,
 ) {
   const byId = new Map(LEADS.map((l) => [l.id, l]))
+  const days = Math.max(1, Math.floor(spreadDays))
+  const [y, m, d] = date.split('-').map(Number)
+  const dayOf = (i: number) => new Date(y, m - 1, d + (i % days)).toLocaleDateString('en-CA')
   const newTasks = []
   const newActs: ActivityEntry[] = []
   for (const id of leadIds) {
     const l = byId.get(id)
     if (!l) continue
-    const stage = l.stage
+    const when = dayOf(newTasks.length)
     newTasks.push({
       id: `re-${Date.now()}-${id.slice(-4)}-${Math.random().toString(36).slice(2, 5)}`,
       type: 'Message' as const,
       title: `${occasion}: message ${l.name}`,
       lead: l.name,
       leadId: l.id,
-      context: `${stage} · ${l.collection}`,
+      context: fillTemplate(template, l),
       rep: l.rep || 'Unassigned',
       done: false,
-      date,
+      date: when,
       at: '11:00',
-      ...taskWhen(date, '11:00'),
+      ...taskWhen(when, '11:00'),
     })
     newActs.push({
       id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

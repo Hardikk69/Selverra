@@ -1,31 +1,19 @@
-import { Settings as SettingsIcon } from 'lucide-react'
-import type { Route } from '../components/Shell'
-import { Card, PageHead } from '../components/ui'
+import { Card } from '../components/ui'
 import People from './People'
 
-/** The three roles in plain words. What each one may open and change is set in Settings → Access. */
+/** The roles in plain words. What each one may open and change is set in Settings → Access & permissions. */
 const ROLES: [string, string][] = [
-  ['Owner', 'Sees and changes everything, adds people, sets access.'],
-  ['Manager', 'Adds and runs their salespeople, assigns leads, campaigns and tasks, reads reports.'],
-  ['Salesperson', 'Works only their own leads, tasks and store visits.'],
+  ['Owner', 'Sees everything and reviews the work, adds people, sets access. Does not assign leads.'],
+  ['Manager', 'Adds and runs their salespeople, assigns new leads to them, reads reports.'],
+  ['Salesperson', 'Works only their own leads, tasks and studio visits.'],
   ['BDM', 'Works every HNI and Ultra HNI lead plus their own, and runs events.'],
 ]
 
-export default function Teams({ go }: { go: (r: Route) => void }) {
+/** Settings → Team: everyone who signs in to the CRM. */
+export default function Teams() {
   return (
     <>
-      <PageHead title="Team" sub="Everyone who signs in to the CRM, and what their role lets them do">
-        <button
-          type="button"
-          onClick={() => go('settings')}
-          className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-[13px] font-semibold text-ink-soft"
-        >
-          <SettingsIcon size={15} />
-          Access settings
-        </button>
-      </PageHead>
-
-      <Card className="grid gap-4 sm:grid-cols-3">
+      <Card className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         {ROLES.map(([role, text]) => (
           <div key={role} className="flex flex-col gap-0.5">
             <span className="text-sm font-semibold text-ink">{role}</span>

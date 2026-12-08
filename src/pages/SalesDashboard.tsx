@@ -132,7 +132,7 @@ export default function SalesDashboard({
           <span className="text-[13px] text-ink-soft">tasks done</span>
         </Card>
         <Stat
-          label="Store visits today"
+          label="Studio visits today"
           value={String(myVisits.length)}
           note={myVisits.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'}
           noteTone="soft"

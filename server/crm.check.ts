@@ -4,6 +4,7 @@ import type { MetaData } from './meta.ts'
 import { applyOps, autoAssign, can, fillDoc, freshDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, sheetTabs, viewDoc } from './crm.ts'
 
 const owner = { name: 'Rushabh', role: 'owner' }
+const mira = { name: 'Mira', role: 'manager' }
 const priya = { name: 'Priya', role: 'sales' }
 const amit = { name: 'Amit', role: 'sales' }
 // 11:00 IST, so the off-hours hold does not apply.
@@ -11,11 +12,13 @@ const now = new Date('2026-12-05T05:30:00Z')
 
 // Stage moves make the follow-up tasks; a visit asks for its time and adds a confirm call 2 hours before.
 const d = freshDoc(new Date('2026-12-01T00:00:00Z'))
-assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { rep: 'Priya' } }], owner, now), null)
+// The owner reviews; managers assign.
+assert.match(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { rep: 'Priya' } }], owner, now)!, /managers/)
+assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { rep: 'Priya' } }], mira, now), null)
 assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', patch: { stage: 'Visit scheduled' } }], priya, now), 'Pick the visit date and time.')
 assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { stage: 'Visit scheduled', visitAt: '2026-12-06T16:00' } }], priya, now), null)
 assert.deepEqual(d.tasks.map((t) => [t.type, t.date, t.at, t.rep]), [
-  ['Site visit', '2026-12-06', '16:00', 'Priya'],
+  ['Studio visit', '2026-12-06', '16:00', 'Priya'],
   ['Call', '2026-12-06', '14:00', 'Priya'],
 ])
 
@@ -50,6 +53,15 @@ const t = freshDoc()
 assert.match(applyOps(t, [{ t: 'task', task: { id: 'x', title: 'Call', rep: 'Amit' } }], priya, now)!, /others/)
 assert.equal(applyOps(t, [{ t: 'task', task: { id: 'x', title: 'Call', rep: 'Priya' } }], priya, now), null)
 assert.match(applyOps(t, [{ t: 'untask', id: 'x' }], priya, now)!, /delete/)
+// Editing a task is for the owner and managers; a salesperson may only tick theirs off.
+assert.match(applyOps(t, [{ t: 'task', task: { id: 'x', title: 'Call later', rep: 'Priya' } }], priya, now)!, /edit/)
+assert.equal(applyOps(t, [{ t: 'task', task: { id: 'x', title: 'Call', rep: 'Priya', done: true } }], priya, now), null)
+assert.equal(applyOps(t, [{ t: 'task', task: { id: 'x', title: 'Call later', rep: 'Priya' } }], mira, now), null)
+// The owner can take edit and delete away from managers.
+t.settings.access.managers = { 'tasks.edit': false, 'tasks.delete': false }
+assert.match(applyOps(t, [{ t: 'task', task: { id: 'x', title: 'Call soon', rep: 'Priya' } }], mira, now)!, /edit/)
+assert.match(applyOps(t, [{ t: 'untask', id: 'x' }], mira, now)!, /delete/)
+assert.equal(applyOps(t, [{ t: 'untask', id: 'x' }], owner, now), null)
 
 // Rotation: turns across salespeople, skipping a paused one and anyone at their cap; the backlog stays put.
 const m = {
@@ -71,7 +83,7 @@ const staff = [
 const r = fillDoc({ settings: { ...freshDoc().settings, assign: { ...freshDoc().settings.assign, method: 'turns', since: '2026-12-01T00:00:00Z', pool: { Zara: { on: false, cap: 0 }, Amit: { on: true, cap: 1 } } } } })
 assert.equal(autoAssign(r, m, staff, now), true)
 assert.deepEqual(['old', 'a', 'b', 'c', 'e'].map((id) => r.leads[id]?.rep), [undefined, 'Priya', 'Amit', 'Priya', 'Priya'])
-assert.ok(r.tasks.some((x) => x.id === 'assigned-a' && x.title === 'First message to A' && x.at === '11:15'))
+assert.equal(r.tasks.length, 0, 'assigning a lead makes no task for it')
 
 // Not contacted within the reassign time: goes to the next person.
 const later = new Date(now.getTime() + 61 * 60e3)
@@ -82,11 +94,12 @@ autoAssign(r, m, staff, later)
 assert.equal(r.leads.a.rep, 'Amit')
 assert.match(r.leads.a.log!.at(-1)!.text, /Reassigned from Priya to Amit/)
 
-// Manual mode: a lead waiting past the alert time gets a task for the manager, once.
+// Manual mode: a lead waiting past the alert time makes no task; the manager assigns from their dashboard.
 const s = freshDoc(new Date('2026-12-01T00:00:00Z'))
 autoAssign(s, m, staff, new Date(now.getTime() + 2.5 * 60e3))
-autoAssign(s, m, staff, new Date(now.getTime() + 2.5 * 60e3))
-assert.deepEqual(s.tasks.map((x) => [x.id, x.rep]), [['unassigned-a', 'Mona'], ['unassigned-b', 'Mona'], ['unassigned-c', 'Mona']])
+assert.equal(s.tasks.length, 0)
+// Old per-lead assignment tasks are dropped when the doc loads.
+assert.equal(fillDoc({ tasks: [{ id: 'unassigned-a', auto: 'unassigned' }, { id: 'k', type: 'Site visit' }] }).tasks.map((x) => x.type).join(), 'Studio visit')
 
 // By campaign, in manual mode too: leads go to the salespeople who have the campaign, shared out;
 // a lead from no campaign waits, and the manager's "Assign X" task is closed once X has someone.
@@ -113,7 +126,7 @@ assert.equal(noRule.leads.p1?.rep, undefined)
 
 // A salesperson on "Only their own" sees only their leads and tasks; phones masked when switched off.
 const v = freshDoc()
-applyOps(v, [{ t: 'lead', id: 'a', patch: { rep: 'Priya' } }, { t: 'lead', id: 'b', patch: { rep: 'Amit' } }], owner, now)
+applyOps(v, [{ t: 'lead', id: 'a', patch: { rep: 'Priya' } }, { t: 'lead', id: 'b', patch: { rep: 'Amit' } }], mira, now)
 v.added.push({ id: 'h1', name: 'Walk', rep: 'Priya', phone: '+91 98250 12345' })
 v.settings.access = { sales: { 'leads.phone': false } }
 const seen = viewDoc(v, priya)
@@ -132,7 +145,7 @@ assert.deepEqual([v.modules.rates, v.modules.services], [{ '22K Yellow Gold': 78
 
 // Contact details typed by hand: saved, cleared when empty, masked phones refused, hidden from no-phone teams.
 const k = freshDoc()
-assert.equal(applyOps(k, [{ t: 'lead', id: 'a', patch: { rep: 'Priya', contact: { city: 'Surat', alt: '+91 98250 11111' } } }], owner, now), null)
+assert.equal(applyOps(k, [{ t: 'lead', id: 'a', patch: { rep: 'Priya', contact: { city: 'Surat', alt: '+91 98250 11111' } } }], mira, now), null)
 assert.equal(applyOps(k, [{ t: 'lead', id: 'a', patch: { contact: { city: ' ' } } }], owner, now), null)
 assert.deepEqual(k.leads.a.contact, { alt: '+91 98250 11111' })
 assert.match(applyOps(k, [{ t: 'lead', id: 'a', patch: { contact: { phone: '+91 98••• •••11' } } }], owner, now)!, /hidden/)
@@ -153,7 +166,7 @@ applyOps(h, [
   { t: 'lead', id: 'a', patch: { rep: 'Priya', category: 'HNI' } },
   { t: 'lead', id: 'b', patch: { rep: 'Amit' } },
   { t: 'lead', id: 'c', patch: { rep: 'Kiran' } },
-], owner, now)
+], mira, now)
 assert.deepEqual(Object.keys(viewDoc(h, bdm).leads).sort(), ['a', 'c'])
 assert.deepEqual(scopeCrm({ ...m, leads: ['a', 'b', 'c'].map((id) => ({ id, field_data: [] })) } as unknown as MetaData, bdm, h).leads.map((l) => l.id), ['a', 'c'])
 assert.equal(applyOps(h, [{ t: 'note', id: 'a', text: 'Called' }], bdm, now), null, 'a BDM works HNI leads')
@@ -172,7 +185,7 @@ assert.equal(h.leads.b.event, undefined)
 
 // A salesperson marking an HNI puts a review task on the BDM desk; the salesperson's own follow-ups stay theirs.
 const q = freshDoc()
-applyOps(q, [{ t: 'lead', id: 'a', patch: { rep: 'Priya' } }], owner, now)
+applyOps(q, [{ t: 'lead', id: 'a', patch: { rep: 'Priya' } }], mira, now)
 assert.equal(applyOps(q, [{ t: 'lead', id: 'a', name: 'Neha', patch: { category: 'Ultra HNI' } }], priya, now), null)
 assert.deepEqual(q.tasks.map((x) => [x.rep, x.title]), [['BDM', 'Review Ultra HNI lead: Neha']])
 applyOps(q, [{ t: 'lead', id: 'a', patch: { category: 'HNI' } }], priya, now)
@@ -207,7 +220,7 @@ assert.equal(fromLeadSource(h.leads.a.purchases![1], 'Instagram DM'), false, "a 
 // A salesperson sees no events, yet can record a sale on a lead tagged to one: their copy of the doc has no events list.
 const g = freshDoc()
 applyOps(g, [{ t: 'event', event: { id: 'e3', name: 'Haldi preview', date: '2026-12-01' } }], owner, now)
-applyOps(g, [{ t: 'lead', id: 'p1', patch: { rep: 'Priya', event: 'e3' } }], owner, now)
+applyOps(g, [{ t: 'lead', id: 'p1', patch: { rep: 'Priya', event: 'e3' } }], mira, now)
 const mineView = viewDoc(g, priya)
 assert.equal(mineView.events.length, 0)
 const sale = { items: 'Bangles', weight: '20g', amount: 90000, bill: 'B9', source: 'Event', eventId: 'e3' }
@@ -259,7 +272,7 @@ console.log('manager team scope ok')
 
 // Call results: No reply moves the stage; Others needs a note and keeps the stage.
 const cr = freshDoc(new Date('2026-12-01T00:00:00Z'))
-applyOps(cr, [{ t: 'lead', id: 'R1', name: 'Kiran', patch: { rep: 'Priya', stage: 'Call 2' } }], owner, now)
+applyOps(cr, [{ t: 'lead', id: 'R1', name: 'Kiran', patch: { rep: 'Priya', stage: 'Call 2' } }], mira, now)
 assert.equal(applyOps(cr, [{ t: 'call', id: 'R1', name: 'Kiran', outcome: 'Other' }], priya, now), 'Write what happened on the call.')
 assert.equal(applyOps(cr, [{ t: 'call', id: 'R1', name: 'Kiran', outcome: 'Other', note: 'Wrong number' }], priya, now), null)
 assert.equal(cr.leads.R1.stage, 'Call 2')
@@ -269,7 +282,7 @@ console.log('call results ok')
 
 // Picking Call 2 on the stage bar logs that call: No answer stays on Call 2 with a task for Call 3.
 const pk = freshDoc(new Date('2026-12-01T00:00:00Z'))
-applyOps(pk, [{ t: 'lead', id: 'P1', name: 'Asha', patch: { rep: 'Priya' } }], owner, now)
+applyOps(pk, [{ t: 'lead', id: 'P1', name: 'Asha', patch: { rep: 'Priya' } }], mira, now)
 assert.equal(applyOps(pk, [{ t: 'call', id: 'P1', name: 'Asha', outcome: 'No answer', call: 2 }], priya, now), null)
 assert.equal(pk.leads.P1.stage, 'Call 2')
 assert.equal(applyOps(pk, [{ t: 'call', id: 'P1', name: 'Asha', outcome: 'Other', note: 'Busy', call: 3 }], priya, now), null)
@@ -290,7 +303,7 @@ console.log('stage bar call ok')
 // A salesperson logs only what was bought; a manager adds the price afterwards.
 {
   const pd = freshDoc(new Date('2026-12-01T00:00:00Z'))
-  applyOps(pd, [{ t: 'lead', id: 'B1', name: 'Ravi', patch: { rep: 'Priya' } }], owner, now)
+  applyOps(pd, [{ t: 'lead', id: 'B1', name: 'Ravi', patch: { rep: 'Priya' } }], mira, now)
   assert.equal(applyOps(pd, [{ t: 'lead', id: 'B1', patch: { stage: 'Purchased', purchase: { items: 'Ring', weight: '', amount: 0, bill: '' } } }], priya, now), null)
   assert.equal(pd.leads.B1.purchases![0].amount, 0)
   assert.equal(applyOps(pd, [{ t: 'price', id: 'B1', n: 0, amount: 50000 }], priya, now), 'Only the owner or a manager can price a sale.')

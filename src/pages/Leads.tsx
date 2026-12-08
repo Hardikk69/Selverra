@@ -11,7 +11,7 @@ import {
 } from '../components/icons'
 import { AssignDialog, moveLead, StageDialog } from '../components/CrmDialogs'
 import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
-import { AiBadge, Avatar, Card, DayInput, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
+import { AiBadge, Avatar, Card, Collapsible, DayInput, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
 import { can, CATEGORIES, DOC, previewSees, samePerson, useCrm } from '../data/db'
 import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
 import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, waLink, type LeadFilters } from '../data/store'
@@ -94,7 +94,24 @@ type Bar = ReturnType<typeof useFilters>
 function FilterBar({ bar }: { bar: Bar }) {
   const { f, set, q, setQ, dirty, reset } = bar
   return (
-    <Card className="grid grid-cols-2 items-end gap-3 md:grid-cols-3 lg:grid-cols-6">
+    <Collapsible
+      id="leads.filters"
+      title="Filters"
+      aside={
+        <>
+          <span>
+            <strong className="font-semibold text-ink">{bar.rows.length} leads</strong> match
+            {scoreBusy() ? ' · AI checking…' : ''}
+          </span>
+          {dirty ? (
+            <button type="button" onClick={reset} className="cursor-pointer border-0 bg-transparent p-0 text-[13px] font-semibold text-plum underline">
+              Clear filters
+            </button>
+          ) : null}
+        </>
+      }
+      className="grid grid-cols-2 items-end gap-x-3 gap-y-2.5 md:grid-cols-4 xl:grid-cols-8"
+    >
       <label className="col-span-2 flex flex-col gap-1 text-xs font-medium text-ink-mute">
         Search
         <span className="relative">
@@ -144,18 +161,7 @@ function FilterBar({ bar }: { bar: Bar }) {
           <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
         </>
       ) : null}
-      <p className="m-0 flex min-h-10 flex-wrap items-center gap-x-3 text-[13px] text-ink-mute">
-        <span>
-          <strong className="font-semibold text-ink">{bar.rows.length} leads</strong> match
-          {scoreBusy() ? ' · AI checking…' : ''}
-        </span>
-        {dirty ? (
-          <button type="button" onClick={reset} className="cursor-pointer border-0 bg-transparent p-0 text-[13px] font-semibold text-plum underline">
-            Clear filters
-          </button>
-        ) : null}
-      </p>
-    </Card>
+    </Collapsible>
   )
 }
 

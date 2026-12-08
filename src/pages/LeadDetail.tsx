@@ -751,7 +751,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
           {e.visitAt ? (
             <Card className="flex flex-col gap-1.5">
               <CardHead
-                title="Store visit"
+                title="Studio visit"
                 aside={
                   <a href="#/visits" onClick={(ev) => (ev.preventDefault(), go('visits'))} className="text-[13px] font-semibold">
                     Visits

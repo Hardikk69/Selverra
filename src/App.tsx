@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
-import { routeOpen, Shell, type Route } from './components/Shell'
+import { routeOpen, SETTINGS_TAB, Shell, type Route } from './components/Shell'
 import { SESSION } from './data/auth'
 import { PREVIEW, SAVE_ERROR, useCrm } from './data/db'
 import { MEMBERS } from './data/store'
@@ -13,7 +13,6 @@ import SalesDashboard from './pages/SalesDashboard'
 import Tasks from './pages/Tasks'
 
 // Daily screens load with the app; the rest load the first time they are opened.
-const ActivityLog = lazy(() => import('./pages/ActivityLog'))
 const Calendar = lazy(() => import('./pages/Calendar'))
 const CampaignDetail = lazy(() => import('./pages/CampaignDetail'))
 const Campaigns = lazy(() => import('./pages/Campaigns'))
@@ -22,8 +21,6 @@ const EventsList = lazy(() => import('./pages/Events').then((m) => ({ default: m
 const Reports = lazy(() => import('./pages/Reports'))
 const Reengagement = lazy(() => import('./pages/Reengagement'))
 const Settings = lazy(() => import('./pages/Settings'))
-const SyncData = lazy(() => import('./pages/SyncData'))
-const Teams = lazy(() => import('./pages/Teams'))
 const Visits = lazy(() => import('./pages/Visits'))
 
 const ROUTES: Route[] = [
@@ -32,14 +29,11 @@ const ROUTES: Route[] = [
   'kanban',
   'lead',
   'reengage',
-  'activity',
   'campaigns',
   'campaign',
   'tasks',
   'calendar',
-  'sync',
   'settings',
-  'teams',
   'visits',
   'reports',
   'events',
@@ -48,6 +42,11 @@ const ROUTES: Route[] = [
 
 const routeFromHash = (): Route => {
   const r = window.location.hash.replace(/^#\/?/, '') as Route
+  // Sync Data and Team moved into Settings: old links open those tabs.
+  if ((r as string) === 'sync' || (r as string) === 'teams') {
+    SETTINGS_TAB.tab = r === ('sync' as Route) ? 'sync' : 'team'
+    return 'settings'
+  }
   return ROUTES.includes(r) ? r : 'dashboard'
 }
 
@@ -87,8 +86,6 @@ export default function App() {
         return <LeadDetail go={go} />
       case 'reengage':
         return <Reengagement />
-      case 'activity':
-        return <ActivityLog go={go} />
       case 'campaigns':
         return <Campaigns go={go} />
       case 'campaign':
@@ -97,12 +94,8 @@ export default function App() {
         return <Tasks go={go} />
       case 'calendar':
         return <Calendar go={go} />
-      case 'sync':
-        return <SyncData />
       case 'settings':
         return <Settings go={go} />
-      case 'teams':
-        return <Teams go={go} />
       case 'visits':
         return <Visits go={go} />
       case 'reports':

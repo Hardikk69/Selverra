@@ -28,7 +28,8 @@ type Account = {
   name: string
   email: string
   phone: string
-  role: 'manager' | 'sales' | 'bdm'
+  /** 'owner' here is a second owner account, alongside the ADMIN_EMAIL one. */
+  role: 'owner' | 'manager' | 'sales' | 'bdm'
   /** Meta campaign ids this account may see (server/scope.ts). Missing on accounts made before this field. */
   campaigns?: string[]
   /** Salespeople only: the manager they report to, who may add, edit and switch off their account. */
@@ -232,7 +233,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
     const name = str(b.name)
     const email = str(b.email).toLowerCase()
     const password = typeof b.password === 'string' ? b.password : ''
-    const role = b.role === 'manager' || b.role === 'sales' || b.role === 'bdm' ? (b.role as Account['role']) : null
+    const role = b.role === 'manager' || b.role === 'sales' || b.role === 'bdm' || (isOwner && b.role === 'owner') ? (b.role as Account['role']) : null
     if (!name) return json(400, { error: 'Enter a name.' })
     if (!validEmail(email)) return json(400, { error: 'Enter a valid email address.' })
     if (!role) return json(400, { error: 'Pick Manager, Salesperson or BDM.' })
@@ -273,7 +274,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
       a.name = str(b.name)
     }
     if ('phone' in b) a.phone = str(b.phone)
-    if (isOwner && (b.role === 'manager' || b.role === 'sales' || b.role === 'bdm')) a.role = b.role
+    if (isOwner && (b.role === 'owner' || b.role === 'manager' || b.role === 'sales' || b.role === 'bdm')) a.role = b.role
     if (isOwner && 'managerId' in b) a.managerId = managerOf(b.managerId)
     if (a.role !== 'sales') delete a.managerId
     // A manager's edit keeps any campaigns the owner granted that the manager cannot see.

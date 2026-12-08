@@ -32,7 +32,9 @@ export const useCrm = () =>
   )
 
 /** What the signed-in user may do (Settings → Teams & access). */
-export const can = (key: string) => canFor(SESSION.user!, key, DOC.settings)
+export const can = (key: string) =>
+  // The owner reviews; managers assign leads (server/crm.ts refuses an owner's assignment too).
+  key === 'leads.assign' && SESSION.user!.role === 'owner' ? false : canFor(SESSION.user!, key, DOC.settings)
 /** The owner's "Preview as": the role and the person whose view the pages show. Empty role = the owner's own view. */
 export const PREVIEW = { role: '', name: '' }
 /** Would the previewed person see this lead? Always true outside a preview. */
@@ -284,7 +286,7 @@ export const BACKUP_PARTS = [
   { id: 'leads', label: 'Leads with contact details and stage', on: true },
   { id: 'purchases', label: 'Purchases (items, amount, weight, bill no.)', on: true },
   { id: 'tasks', label: 'Tasks', on: true },
-  { id: 'calendar', label: 'Store visits', on: true },
+  { id: 'calendar', label: 'Studio visits', on: true },
   { id: 'meta', label: 'Campaign numbers from Meta', on: true },
   { id: 'activity', label: 'Full activity history (calls, stage moves)', on: false },
 ]
@@ -315,7 +317,7 @@ export function backupTabs(): Record<string, unknown[][]> {
   if (partOn('tasks'))
     tabs.Tasks = [['Date', 'Time', 'Type', 'Task', 'Lead', 'For', 'Done'], ...DOC.tasks.map((t) => [t.date ?? '', t.at ?? '', t.type, t.title, t.lead, t.rep, t.done ? 'Yes' : 'No'])]
   if (partOn('calendar'))
-    tabs['Store visits'] = [
+    tabs['Studio visits'] = [
       ['Visit', 'Lead', 'Salesperson', 'Confirmed', 'Came', 'Consultant', 'Outcome'],
       ...edits.filter(([, e]) => e.visitAt).map(([id, e]) => [
         e.visitAt!.replace('T', ' '), byId.get(id)?.name ?? id, byId.get(id)?.rep ?? '', e.visit?.confirmed ? 'Yes' : 'No',

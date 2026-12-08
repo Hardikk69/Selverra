@@ -46,7 +46,7 @@ A reaction without an enquiry (a single word, "wow", "nice", an emoji, tagging a
 Rate each lead on four parts. Use the full range of each part, any integer, not only round numbers.
 
 intent (0-35): did they show interest in a product?
-  30-35 asks about a product, price, design, availability, store visit or delivery
+  30-35 asks about a product, price, design, availability, studio visit or delivery
   20-29 submitted a lead form with sensible answers, or a clear but general interest ("interested", "details please")
   8-19 vague: "price?" with no context, a compliment that hints at interest
   0-7 no enquiry: one word, emoji, tag, reaction, off-topic

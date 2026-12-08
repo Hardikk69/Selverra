@@ -1,18 +1,11 @@
 import { useMemo, useState } from 'react'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Route } from '../components/Shell'
-import { Card, DayInput, PageHead, Segmented, Select, Toast } from '../components/ui'
+import { Card, Collapsible, DayInput, PageHead, Segmented, Select, Toast } from '../components/ui'
 import { SESSION } from '../data/auth'
 import { useCrm } from '../data/db'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, leadValues, saveTasks, taskWhen } from '../data/store'
-import {
-  COLLECTIONS,
-  SOURCES,
-  STAGES,
-  TASK_CHIP,
-  type Task,
-  type TaskType,
-} from '../data/types'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, saveTasks, taskWhen } from '../data/store'
+import { STAGES, TASK_CHIP, type Task, type TaskType } from '../data/types'
 
 const NOW = new Date()
 const TODAY = new Date(NOW.getFullYear(), NOW.getMonth(), NOW.getDate())
@@ -54,16 +47,15 @@ function minutesOf(t: Task) {
 /** Compact "11 AM" / "12:30 PM" — the month cells and the agenda rail drop ":00". */
 const shortTime = (t: Task) => timeOf(t).replace(':00', '')
 
-/** The coloured legend above the grid. Each entry switches one band of the
- *  calendar on or off; "New leads count" is the grey per-day total, not a task
- *  type, so it carries no `type`. */
-const LAYERS: { id: string; label: string; dot: string; type?: TaskType }[] = [
-  { id: 'visits', label: 'Site visits', dot: '#7E3AF2', type: 'Site visit' },
-  { id: 'calls', label: 'Calls', dot: '#0B7FB5', type: 'Call' },
-  { id: 'messages', label: 'Messages', dot: '#0F8A80', type: 'Message' },
-  { id: 'tasks', label: 'Follow-ups & tasks', dot: '#C08A1E', type: 'Other' },
-  { id: 'future', label: 'Future contact', dot: '#9D174D', type: 'Future contact' },
-  { id: 'leads', label: 'New leads count', dot: '#5B6676' },
+/** What the "Show" filter can narrow the calendar to. "New leads count" is the grey per-day total, not a
+ *  task type, so it carries no types. */
+const LAYERS: { id: string; label: string; types?: TaskType[] }[] = [
+  { id: 'visits', label: 'Studio visits', types: ['Studio visit'] },
+  { id: 'calls', label: 'Calls', types: ['Call'] },
+  { id: 'messages', label: 'Messages', types: ['Message'] },
+  { id: 'tasks', label: 'Follow-ups & tasks', types: ['Follow-up', 'Other'] },
+  { id: 'future', label: 'Future contact', types: ['Future contact'] },
+  { id: 'leads', label: 'New leads count' },
 ]
 
 const MONTH_FMT = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' })
@@ -75,7 +67,7 @@ const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 export default function Calendar({ go }: { go: (r: Route) => void }) {
   // Rebuilt on every CRM change, so leads added this session count and filter too.
   const v = useCrm()
-  const { NEW_LEADS, byLead, CAMPAIGN_NAMES, AD_SETS } = useMemo(() => {
+  const { NEW_LEADS, byLead } = useMemo(() => {
     /** Per-day new-lead counts, keyed by local YYYY-MM-DD; days left out had none. */
     const NEW_LEADS = new Map<string, number>()
     for (const l of LEADS) {
@@ -86,24 +78,15 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
     const names = new Map(LEADS.map((l) => [l.name, l]))
     /** The task's lead: by id, or by name for older tasks without one. */
     const byLead = (t: Task) => (t.leadId ? ids.get(t.leadId) : undefined) ?? names.get(t.lead)
-    return { NEW_LEADS, byLead, CAMPAIGN_NAMES: leadValues('campaign'), AD_SETS: leadValues('adset') }
+    return { NEW_LEADS, byLead }
   }, [v])
   const [toast, setToast] = useState<string | null>(null)
   const [view, setView] = useState<'month' | 'week' | 'day'>('month')
   const [cursor, setCursor] = useState(TODAY)
   const [selected, setSelected] = useState(iso(TODAY))
-  const [off, setOff] = useState<Record<string, boolean>>({})
-  const [f, setF] = useState({
-    campaign: 'All',
-    adset: 'All',
-    source: 'All',
-    stage: 'All',
-    status: 'All',
-    rep: 'All',
-    collection: 'All',
-    from: '',
-    to: '',
-  })
+  const [f, setF] = useState({ show: 'Everything', stage: 'All', status: 'All', rep: 'All', from: '', to: '' })
+  // "Show" narrows the calendar to one kind of item; everything else is switched off.
+  const off: Record<string, boolean> = f.show === 'Everything' ? {} : Object.fromEntries(LAYERS.filter((l) => l.label !== f.show).map((l) => [l.id, true]))
   // Owner or manager changing a task on the selected day: its title, date and time.
   const [editing, setEditing] = useState<{ id: string; title: string; date: string; at: string } | null>(null)
   const boss = SESSION.user?.role === 'owner' || SESSION.user?.role === 'manager'
@@ -117,9 +100,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
    *  filters only narrow tasks whose lead is in the CRM; a task for a
    *  lead we do not hold stays visible rather than vanishing silently. */
   const items = useMemo(() => {
-    const hidden = new Set(
-      LAYERS.filter((l) => l.type && off[l.id]).map((l) => l.type as TaskType),
-    )
+    const hidden = new Set(LAYERS.filter((l) => off[l.id]).flatMap((l) => l.types ?? []))
     return TASKS.filter((t) => {
       // Overdue work has no date of its own — it belongs on the Tasks page, not
       // stacked onto today's agenda.
@@ -129,16 +110,9 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
       if (f.rep !== 'All' && t.rep !== f.rep) return false
       const l = byLead(t)
       if (!l) return true
-      return (
-        (f.campaign === 'All' || l.campaign === f.campaign) &&
-        (f.adset === 'All' || l.adset === f.adset) &&
-        (f.source === 'All' || l.source === f.source) &&
-        (f.stage === 'All' || l.stage === f.stage) &&
-        (f.status === 'All' || l.status === f.status) &&
-        (f.collection === 'All' || l.collection === f.collection)
-      )
+      return (f.stage === 'All' || l.stage === f.stage) && (f.status === 'All' || l.status === f.status)
     })
-  }, [f, off, v])
+  }, [f, v])
 
   /** Day key to that day's tasks, clock-ordered. */
   const byDay = useMemo(() => {
@@ -204,7 +178,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
         ? `${WEEK_FMT.format(weekDays[0])} – ${WEEK_FMT.format(weekDays[6])} ${weekDays[6].getFullYear()}`
         : DAY_FULL_FMT.format(cursor)
 
-  const visits = rangeItems.filter((t) => t.type === 'Site visit').length
+  const visits = rangeItems.filter((t) => t.type === 'Studio visit').length
 
   return (
     <>
@@ -255,40 +229,13 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
         />
       </PageHead>
 
-      <Card className="flex flex-col gap-3.5">
-        <div role="group" aria-label="Show on calendar" className="flex flex-wrap gap-2">
-          {LAYERS.map((l) => {
-            const on = !off[l.id]
-            return (
-              <button
-                key={l.id}
-                type="button"
-                aria-pressed={on}
-                onClick={() => setOff((p) => ({ ...p, [l.id]: on }))}
-                className={`flex min-h-8 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-xs font-semibold ${
-                  on ? 'border-plum bg-surface text-ink' : 'border-line bg-well/60 text-ink-mute'
-                }`}
-              >
-                <span
-                  aria-hidden
-                  className="h-2 w-2 shrink-0 rounded-full"
-                  style={{ background: on ? l.dot : '#C9C2BD' }}
-                />
-                {l.label}
-              </button>
-            )
-          })}
-        </div>
-
+      <Collapsible id="calendar.filters" title="Filters" aside={`${rangeItems.length} booked · ${visits} studio visits`}>
         <div className="flex flex-wrap items-end gap-3">
-          <Select label="Campaign" value={f.campaign} options={['All', ...CAMPAIGN_NAMES]} onChange={set('campaign')} />
-          <Select label="Ad set" value={f.adset} options={['All', ...AD_SETS]} onChange={set('adset')} />
-          <Select label="Source" value={f.source} options={['All', ...SOURCES]} onChange={set('source')} />
+          <Select label="Show" value={f.show} options={['Everything', ...LAYERS.map((l) => l.label)]} onChange={set('show')} />
           <Select label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
           <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
           <Select label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} onChange={set('rep')} />
-          <Select label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
-          {/* Custom date range: always shown, so setting it does not move the row. Picking a start jumps there. */}
+          {/* Custom date range: picking a start jumps there. */}
           <div className="w-40">
             <DayInput
               label="From"
@@ -307,7 +254,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
             <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
           </div>
         </div>
-      </Card>
+      </Collapsible>
 
       <div className="grid gap-4 [grid-template-columns:minmax(0,1fr)] xl:[grid-template-columns:minmax(0,1fr)_360px]">
         <Card className="overflow-x-auto">
@@ -413,9 +360,9 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
               {isToday ? ' · today' : ''}
             </h2>
             <p className="mt-1 mb-0 text-xs text-ink-mute">
-              {agenda.filter((t) => t.type === 'Site visit').length} visits ·{' '}
+              {agenda.filter((t) => t.type === 'Studio visit').length} visits ·{' '}
               {agenda.filter((t) => t.type === 'Call').length} calls ·{' '}
-              {agenda.filter((t) => t.type !== 'Site visit' && t.type !== 'Call').length} tasks
+              {agenda.filter((t) => t.type !== 'Studio visit' && t.type !== 'Call').length} tasks
               {selLeads ? ` · ${selLeads} new leads came in` : ''}
             </p>
           </header>
@@ -536,7 +483,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
       </div>
 
       <p className="m-0 text-xs text-ink-mute">
-        {rangeItems.length} booked · {visits} store visits
+        {rangeItems.length} booked · {visits} studio visits
       </p>
       {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
     </>

@@ -47,7 +47,7 @@ export type Edit = {
   assignedAt?: string
   /** Assigned by the rotation, so it may be reassigned if nobody replies. */
   auto?: boolean
-  /** Booked store visit, local 'YYYY-MM-DDTHH:MM'. */
+  /** Booked studio visit, local 'YYYY-MM-DDTHH:MM'. */
   visitAt?: string
   visit?: Visit
   notes?: Note[]
@@ -125,9 +125,7 @@ export const AUTO_RULES: { group: string; rules: { id: string; title: string; su
   {
     group: 'When a lead arrives',
     rules: [
-      { id: 'assigned', title: 'New lead is assigned by rotation', sub: 'First message task, due in 15 minutes' },
       { id: 'byCampaign', title: 'Lead comes from a campaign a salesperson has', sub: 'Assigned to them straight away, shared out when several have it' },
-      { id: 'unassigned', title: 'Lead left unassigned', sub: 'Task for the manager to assign it, after the alert time in Lead assignment' },
       { id: 'hni', title: 'Lead marked HNI or Ultra HNI', sub: 'Review task for the BDMs, unless a BDM marked it' },
     ],
   },
@@ -141,7 +139,7 @@ export const AUTO_RULES: { group: string; rules: { id: string; title: string; su
   {
     group: 'Around a visit or a date',
     rules: [
-      { id: 'visit', title: 'Site visit is booked', sub: 'Visit task at that time, plus a confirm call task 2 hours before' },
+      { id: 'visit', title: 'Studio visit is booked', sub: 'Visit task at that time, plus a confirm call task 2 hours before' },
       { id: 'future', title: 'Lead moves to Future contact', sub: 'Task on the chosen date, also shown in the Calendar' },
       { id: 'postVisit', title: 'Visit ends without a sale, or a no-show', sub: 'Follow-up call task the next day' },
     ],
@@ -162,7 +160,7 @@ const SALES_ACCESS: Access = {
   'leads.stage': true, 'leads.purchase': true, 'leads.phone': true, 'leads.import': false, 'leads.export': false,
   'calendar.open': true, 'calendar.scope': 'Only their own', 'calendar.add': true, 'calendar.others': false,
   'campaigns.open': false,
-  'tasks.open': true, 'tasks.scope': 'Only their own', 'tasks.own': true, 'tasks.assign': false, 'tasks.edit': true,
+  'tasks.open': true, 'tasks.scope': 'Only their own', 'tasks.own': true, 'tasks.assign': false, 'tasks.edit': false,
   'tasks.delete': false, 'tasks.rules': false,
   'sync.open': false, 'settings.open': false,
   'events.open': false, 'events.edit': false,
@@ -256,9 +254,14 @@ export function fillDoc(d: Partial<Doc> | null | undefined): Doc {
   const f = freshDoc()
   if (!d) return f
   const s = (d.settings ?? {}) as Partial<Settings>
+  // 'Site visit' was renamed 'Studio visit'; per-lead assignment tasks are no longer made (managers assign once).
+  const tasks = (d.tasks ?? f.tasks)
+    .filter((t) => t.auto !== 'assigned' && t.auto !== 'unassigned')
+    .map((t) => (t.type === 'Site visit' ? { ...t, type: 'Studio visit' } : t))
   return {
     ...f,
     ...d,
+    tasks,
     settings: { ...f.settings, ...s, assign: { ...f.settings.assign, ...s.assign }, sheet: { ...f.settings.sheet, ...s.sheet } },
   } as Doc
 }
@@ -324,8 +327,8 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       const [date, time] = extra.visitAt!.split('T')
       e.visitAt = extra.visitAt
       e.visit = {}
-      close(id, ['Site visit'])
-      task('visit', id, name, 'Site visit', `Store visit: ${name}`, 'Booked visit', date, time)
+      close(id, ['Studio visit'])
+      task('visit', id, name, 'Studio visit', `Studio visit: ${name}`, 'Booked visit', date, time)
       task('visit', id, name, 'Call', `Confirm visit with ${name}`, `Visit at ${time}`, date, minus2h(time))
       log(id, 'visit', `Visit booked for ${date} ${time}`)
     }
@@ -352,6 +355,8 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       if (patch.category !== undefined && patch.category && !(CATEGORIES as readonly string[]).includes(patch.category)) return 'Pick Regular, HNI or Ultra HNI.'
       if (patch.event && !doc.events.some((x) => x.id === patch.event)) return 'That event no longer exists.'
       if (patch.rep !== undefined && !can(user, 'leads.assign', s)) return 'You are not allowed to assign leads.'
+      // The owner reviews; managers assign. The auto-assign pass runs as a system owner and may.
+      if (patch.rep !== undefined && user.role === 'owner' && user.name !== 'Auto-assign') return 'Leads are assigned by managers.'
       if ((patch.status !== undefined || patch.collection !== undefined) && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
       if (patch.stage !== undefined && !can(user, 'leads.stage', s)) return 'You are not allowed to change stages.'
       if (patch.contact && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
@@ -504,13 +509,13 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         v.noShow = false
         e.visitAt ??= `${localDay(now)}T${localHM(now)}`
         if (stageOf(doc, op.id) !== 'Purchased') e.stage = 'Visit scheduled'
-        close(op.id, ['Site visit'])
+        close(op.id, ['Studio visit'])
         log(op.id, 'visit', `Arrived at the store${v.consultant ? `, with ${v.consultant}` : ''}${extra}`)
       } else if (op.state === 'no-show') {
         v.noShow = true
-        close(op.id, ['Site visit'])
+        close(op.id, ['Studio visit'])
         log(op.id, 'visit', `Did not come for the visit${extra}`)
-        task('postVisit', op.id, name, 'Call', `Rebook visit: ${name}`, 'Missed their store visit', localDay(now, 1), '11:00')
+        task('postVisit', op.id, name, 'Call', `Rebook visit: ${name}`, 'Missed their studio visit', localDay(now, 1), '11:00')
       } else if (op.state === 'left') {
         v.outcome = 'Left without buying'
         log(op.id, 'visit', `Left without buying${extra}`)
@@ -539,16 +544,17 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         // Ticking off a task on a shared HNI lead keeps its owner; only a change of owner needs assign rights.
         if (t.rep !== user.name && t.rep !== was?.rep && !can(user, 'tasks.assign', s)) return 'You are not allowed to give tasks to others.'
         if (!was && !can(user, 'tasks.own', s)) return 'You are not allowed to add tasks.'
-        if (was && (was.date !== t.date || was.at !== t.at || was.title !== t.title) && !can(user, 'tasks.edit', s))
-          return 'You are not allowed to reschedule tasks.'
       }
+      // Editing a task (anything but ticking it off) is for the owner, and for managers the owner allows.
+      const edited = was && (['date', 'at', 'title', 'type', 'context', 'rep', 'urgent', 'leadId'] as const).some((k) => (was[k] ?? '') !== (t[k] ?? ''))
+      if (edited && !can(user, 'tasks.edit', s)) return 'You are not allowed to edit tasks.'
       const clean = { ...t, title: clip(t.title, 300), context: clip(t.context, 300) }
       if (i >= 0) doc.tasks[i] = clean
       else doc.tasks.push(clean)
     } else if (op.t === 'untask') {
       const t = doc.tasks.find((x) => x.id === op.id)
       if (!t) continue
-      if (!staff && (!ownTask(user)(t) || !can(user, 'tasks.delete', s))) return 'You are not allowed to delete this task.'
+      if ((!staff && !ownTask(user)(t)) || !can(user, 'tasks.delete', s)) return 'You are not allowed to delete this task.'
       doc.tasks = doc.tasks.filter((x) => x.id !== op.id)
     } else if (op.t === 'settings') {
       const p = op.patch
@@ -700,7 +706,6 @@ function leadList(doc: Doc, m?: MetaData | null) {
 export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { name: string; role: string; active: boolean; campaigns?: string[] }[], now = new Date()): boolean {
   const a = doc.settings.assign
   const reps = staff.filter((x) => x.active && x.role === 'sales').map((x) => x.name)
-  const manager = staff.find((x) => x.active && x.role === 'manager')?.name ?? 'Unassigned'
   const today = localDay(now)
   const hour = Number(localHM(now).slice(0, 2))
   const hold = a.offHours === 'hold' && (hour < 10 || hour >= 20)
@@ -733,11 +738,6 @@ export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { na
       got[r] = (got[r] ?? 0) + 1
       applyOps(doc, [{ t: 'lead', id: l.id, name: l.name, patch: { rep: r } }], sys, now)
       doc.leads[l.id].log!.at(-1)!.text = `Assigned to ${r}: their campaign`
-      if (l.created >= a.since && stageOf(doc, l.id) === 'New lead' && doc.settings.auto.assigned !== false && !doc.tasks.some((t) => t.id === `assigned-${l.id}`))
-        doc.tasks.push({
-          id: `assigned-${l.id}`, type: 'Message', title: `First message to ${l.name}`, lead: l.name, leadId: l.id,
-          context: 'New lead · reply within 15 minutes', rep: r, done: false, date: today, at: localHM(new Date(now.getTime() + 15 * 60e3)), auto: 'assigned',
-        })
       changed = true
     }
   const fresh = all
@@ -752,11 +752,6 @@ export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { na
       if (!r) continue
       applyOps(doc, [{ t: 'lead', id: l.id, name: l.name, patch: { rep: r } }], sys, now)
       doc.leads[l.id].auto = true
-      if (doc.settings.auto.assigned !== false)
-        doc.tasks.push({
-          id: `assigned-${l.id}`, type: 'Message', title: `First message to ${l.name}`, lead: l.name, leadId: l.id,
-          context: 'New lead · reply within 15 minutes', rep: r, done: false, date: today, at: localHM(new Date(now.getTime() + 15 * 60e3)), auto: 'assigned',
-        })
       changed = true
     } else if (
       a.method === 'turns' && !hold && a.reassignMins > 0 && e?.auto && e.assignedAt && !e.contactedAt && stage === 'New lead' &&
@@ -767,15 +762,6 @@ export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { na
       applyOps(doc, [{ t: 'lead', id: l.id, name: l.name, patch: { rep: r } }], sys, now)
       doc.leads[l.id].auto = true
       doc.leads[l.id].log!.at(-1)!.text = `Reassigned from ${rep} to ${r}: not contacted in ${a.reassignMins} minutes`
-      changed = true
-    } else if (
-      rep === 'Unassigned' && doc.settings.auto.unassigned !== false &&
-      now.getTime() - new Date(l.created).getTime() > a.slaMins * 60e3 && !doc.tasks.some((t) => t.id === `unassigned-${l.id}`)
-    ) {
-      doc.tasks.push({
-        id: `unassigned-${l.id}`, type: 'Other', title: `Assign ${l.name}`, lead: l.name, leadId: l.id,
-        context: `Unassigned for over ${a.slaMins} minutes`, rep: manager, done: false, date: today, at: localHM(now), urgent: true, auto: 'unassigned',
-      })
       changed = true
     }
   }
@@ -850,7 +836,7 @@ async function postSheet(store: Store, tabs: Record<string, unknown[]>, by: stri
 }
 
 /**
- * The sheet's tabs built on the server, for the nightly backup: leads, purchases, tasks, store visits
+ * The sheet's tabs built on the server, for the nightly backup: leads, purchases, tasks, studio visits
  * and activity, per the parts and layout chosen in Sync Data. The Campaigns tab (Meta spend and sales
  * per campaign) comes only from a backup run in the browser.
  */
@@ -899,7 +885,7 @@ export function sheetTabs(doc: Doc, m?: MetaData | null): Record<string, unknown
   if (on('tasks'))
     tabs.Tasks = [['Date', 'Time', 'Type', 'Task', 'Lead', 'For', 'Done'], ...doc.tasks.map((t) => [t.date ?? '', t.at ?? '', t.type, t.title, t.lead, t.rep, t.done ? 'Yes' : 'No'])]
   if (on('calendar'))
-    tabs['Store visits'] = [
+    tabs['Studio visits'] = [
       ['Visit', 'Lead', 'Salesperson', 'Confirmed', 'Came', 'Consultant', 'Outcome'],
       ...edits.filter(([, e]) => e.visitAt).map(([id, e]) => [
         e.visitAt!.replace('T', ' '), who(id).name, who(id).rep, e.visit?.confirmed ? 'Yes' : 'No',
