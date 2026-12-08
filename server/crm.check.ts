@@ -33,8 +33,8 @@ const now = new Date('2026-12-05T05:30:00Z')
 
 // Stage moves make the follow-up tasks; a visit asks for its time and adds a confirm call 2 hours before.
 const d = freshDoc(new Date('2026-12-01T00:00:00Z'))
-// The owner reviews; managers assign.
-assert.match(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { rep: 'Priya' } }], owner, now)!, /managers/)
+// The owner and managers assign.
+assert.equal(applyOps(freshDoc(new Date('2026-12-01T00:00:00Z')), [{ t: 'lead', id: 'L1', name: 'Neha', patch: { rep: 'Priya' } }], owner, now), null)
 assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { rep: 'Priya' } }], mira, now), null)
 assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', patch: { stage: 'Visit scheduled' } }], priya, now), 'Pick the visit date and time.')
 assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { stage: 'Visit scheduled', visitAt: '2026-12-06T16:00' } }], priya, now), null)

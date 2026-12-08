@@ -365,8 +365,6 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       if (patch.category !== undefined && patch.category && !(CATEGORIES as readonly string[]).includes(patch.category)) return 'Pick Regular, HNI or Ultra HNI.'
       if (patch.event && !doc.events.some((x) => x.id === patch.event)) return 'That event no longer exists.'
       if (patch.rep !== undefined && !can(user, 'leads.assign', s)) return 'You are not allowed to assign leads.'
-      // The owner reviews; managers assign. The auto-assign pass runs as a system owner and may.
-      if (patch.rep !== undefined && user.role === 'owner' && user.name !== 'Auto-assign') return 'Leads are assigned by managers.'
       if ((patch.status !== undefined || patch.collection !== undefined) && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
       if (patch.stage !== undefined && !can(user, 'leads.stage', s)) return 'You are not allowed to change stages.'
       if (patch.contact && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'

@@ -34,9 +34,7 @@ export const useCrm = () =>
   )
 
 /** What the signed-in user may do (Settings → Teams & access). */
-export const can = (key: string) =>
-  // The owner reviews; managers assign leads (server/crm.ts refuses an owner's assignment too).
-  key === 'leads.assign' && SESSION.user!.role === 'owner' ? false : canFor(SESSION.user!, key, DOC.settings)
+export const can = (key: string) => canFor(SESSION.user!, key, DOC.settings)
 /** The owner's "Preview as": the role and the person whose view the pages show. Empty role = the owner's own view. */
 export const PREVIEW = { role: '', name: '' }
 /** Would the previewed person see this lead? Always true outside a preview. */

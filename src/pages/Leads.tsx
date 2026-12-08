@@ -12,7 +12,7 @@ import {
 import { AssignDialog, moveLead, StageDialog } from '../components/CrmDialogs'
 import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
 import { AiBadge, Avatar, Card, Collapsible, DayInput, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
-import { can, CATEGORIES, DOC, previewSees, samePerson, useCrm } from '../data/db'
+import { can, CATEGORIES, DOC, previewSees, samePerson, save, useCrm } from '../data/db'
 import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
 import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, waLink, type LeadFilters } from '../data/store'
 import { SESSION } from '../data/auth'
@@ -90,6 +90,8 @@ function useFilters() {
 }
 
 type Bar = ReturnType<typeof useFilters>
+
+const CELL_SELECT = 'max-w-[170px] cursor-pointer rounded-lg border border-line bg-surface px-2 py-1 text-[13px] text-ink'
 
 function FilterBar({ bar }: { bar: Bar }) {
   const { f, set, q, setQ, dirty, reset } = bar
@@ -280,10 +282,16 @@ type LeadRowProps = {
   onToggle: (id: string) => void
   onOpen: (id: string) => void
   onCampaigns: () => void
+  /** Set when the user may assign: hands the lead to a manager or a salesperson. */
+  onAssign?: (l: Lead, rep: string) => void
 }
 
-const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onCampaigns }: LeadRowProps) {
+const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onCampaigns, onAssign }: LeadRowProps) {
   const [initials, bg] = avatar(l.rep)
+  // A lead handed to a manager has no salesperson yet; the manager passes it on.
+  const bosses = managers()
+  const mgr = managerOf(l.rep) || (bosses.includes(l.rep) ? l.rep : '')
+  const sp = bosses.includes(l.rep) ? '' : l.rep
   return (
     <tr className="border-t border-line-soft align-top">
       <td className="px-5 py-3">
@@ -358,11 +366,34 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
       <td className="px-3 py-3">
         <Pill tone={TEMP_PILL[l.status]}>{l.status}</Pill>
       </td>
-      <td className="px-3 py-3 whitespace-nowrap text-ink-soft">{managerOf(l.rep) || '—'}</td>
+      <td className="px-3 py-3 whitespace-nowrap text-ink-soft">
+        {onAssign ? (
+          <select aria-label={`Manager for ${l.name}`} value={mgr} onChange={(e) => e.target.value && onAssign(l, e.target.value)} className={CELL_SELECT}>
+            {mgr ? null : <option value="">—</option>}
+            {[...new Set([...bosses, mgr].filter(Boolean))].map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+        ) : (
+          mgr || '—'
+        )}
+      </td>
       <td
         className={`px-3 py-3 ${l.rep === 'Unassigned' ? 'font-semibold text-bad' : ''}`}
       >
-        {l.rep === 'Unassigned' ? (
+        {onAssign ? (
+          <select
+            aria-label={`Salesperson for ${l.name}`}
+            value={sp}
+            onChange={(e) => e.target.value && onAssign(l, e.target.value)}
+            className={`${CELL_SELECT} ${sp === 'Unassigned' ? 'font-semibold text-bad' : ''}`}
+          >
+            {sp ? null : <option value="">Pick a salesperson</option>}
+            {[...new Set(['Unassigned', ...SALESPEOPLE, sp].filter(Boolean))].map((r) => (
+              <option key={r}>{r}</option>
+            ))}
+          </select>
+        ) : l.rep === 'Unassigned' ? (
           'Unassigned'
         ) : (
           <span className="flex items-center gap-2 whitespace-nowrap">
@@ -489,6 +520,18 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
     [go],
   )
   const openCampaigns = useCallback(() => go('campaigns'), [go])
+  const { setToast } = io
+  const { refresh } = bar
+  const assignTo = useCallback(
+    (l: Lead, rep: string) => {
+      if (rep === l.rep) return
+      const err = save([{ t: 'lead', id: l.id, name: l.name, patch: { rep } }])
+      setToast(err ?? `${l.name} is now with ${rep}.`)
+      refresh()
+    },
+    [setToast, refresh],
+  )
+  const mayAssign = can('leads.assign') === true
 
   return (
     <>
@@ -553,6 +596,7 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
                   onToggle={toggle}
                   onOpen={openLead}
                   onCampaigns={openCampaigns}
+                  onAssign={mayAssign ? assignTo : undefined}
                 />
               ))}
             </tbody>
