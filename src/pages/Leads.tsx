@@ -14,7 +14,7 @@ import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
 import { AiBadge, Avatar, Card, Collapsible, DayInput, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
 import { can, CATEGORIES, DOC, previewSees, samePerson, save, useCrm } from '../data/db'
 import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
-import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, waLink, type LeadFilters } from '../data/store'
+import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, reportsTo, waLink, type LeadFilters } from '../data/store'
 import { SESSION } from '../data/auth'
 import {
   COLLECTIONS,
@@ -138,7 +138,7 @@ function FilterBar({ bar }: { bar: Bar }) {
         wide
         label="Salesperson"
         value={f.rep}
-        options={['All', 'Unassigned', ...SALESPEOPLE.filter((r) => f.manager === 'All' || managerOf(r) === f.manager)]}
+        options={['All', 'Unassigned', ...SALESPEOPLE.filter((r) => f.manager === 'All' || reportsTo(r, f.manager))]}
         onChange={set('rep')}
       />
       <Select wide label="Date" value={f.date} options={['All time', 'This month', 'This week', 'Today', 'Custom range']} onChange={set('date')} />

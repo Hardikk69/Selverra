@@ -4,8 +4,8 @@ import { fetchMeta, keepLost, type MetaData } from './meta.ts'
 import { checkNew, type Saved } from './score.ts'
 import { runCopilot } from './copilot.ts'
 import { handleAuth, loadAccounts, sessionUser } from './auth.ts'
-import { scopeMeta, scopeScores } from './scope.ts'
-import { handleCrm, loadDoc, nightlySheet, scopeCrm, tick } from './crm.ts'
+import { scopeScores } from './scope.ts'
+import { handleCrm, loadDoc, nightlySheet, scopeFor, tick } from './crm.ts'
 import { supabaseStore } from './db.ts'
 import type { Store } from './auth.ts'
 
@@ -86,7 +86,7 @@ export default {
     // Managers and salespeople get only their assigned campaigns' data (server/scope.ts);
     // a salesperson set to "Only their own" gets only leads assigned to them (server/crm.ts).
     const raw = async (): Promise<MetaData> => (await store.get('meta', 'json')) ?? (await pull(env, store))
-    const meta = async (): Promise<MetaData> => scopeCrm(scopeMeta(await raw(), user!), user!, await loadDoc(store))
+    const meta = async (): Promise<MetaData> => scopeFor(await raw(), user!, await loadDoc(store))
     const crm = await handleCrm(req, user!, store, raw, async () => loadAccounts(store))
     if (crm) return crm
     if (pathname === '/api/meta') {

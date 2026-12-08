@@ -48,8 +48,11 @@ export function attribute(m: MetaData) {
   }
 }
 
-/** The pull as this user may see it. */
-export function scopeMeta(m: MetaData, user: { role: string; campaigns?: string[] }): MetaData {
+/**
+ * The pull as this user may see it. `assigned` keeps a lead (by CRM id) whatever its campaign: a lead handed to
+ * someone, or to their team, reaches them even from a campaign they were not given.
+ */
+export function scopeMeta(m: MetaData, user: { role: string; campaigns?: string[] }, assigned: (id: string) => boolean = () => false): MetaData {
   if (user.role === 'owner') return m
   const ids = new Set(user.campaigns ?? [])
   const campaigns = m.campaigns.filter((c) => ids.has(c.id))
@@ -61,11 +64,11 @@ export function scopeMeta(m: MetaData, user: { role: string; campaigns?: string[
   // their own and the HNI ones. Campaign numbers stay limited to their assigned campaigns.
   const daily = (m.daily ?? []).filter((d) => ids.has(d.campaign_id))
   if (user.role === 'bdm') return { ...m, campaigns, adsets, ads, daily }
-  const leads = m.leads.filter((l) => setIds.has(l.adset_id) || names.has(l.campaign_name))
+  const leads = m.leads.filter((l) => setIds.has(l.adset_id) || names.has(l.campaign_name) || assigned(l.id))
   // A chat folded into a visible form lead comes along with it, whatever its own guess says.
   const psids = new Set(leads.map(psidOf).filter(Boolean))
   const from = attribute(m)
-  const social = m.social.filter((s) => (s.psid && psids.has(s.psid)) || ids.has(from(s).campaignId ?? ''))
+  const social = m.social.filter((s) => (s.psid && psids.has(s.psid)) || ids.has(from(s).campaignId ?? '') || assigned(`${s.source}|${s.id}`))
   const formNames = new Set(leads.map((l) => l.form))
   return {
     ...m,

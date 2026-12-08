@@ -3,7 +3,7 @@ import { SlaBanner } from '../components/CrmDialogs'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
-import { LEADS, OPEN_LEAD, periodLabel, SALESPEOPLE, TASK_FOR, TASKS, VISITS, inPeriod, managerOf } from '../data/store'
+import { LEADS, OPEN_LEAD, periodLabel, SALESPEOPLE, TASK_FOR, TASKS, VISITS, inPeriod, reportsTo } from '../data/store'
 import { PREVIEW, previewSees, save, type Op } from '../data/db'
 import { avatar, type Lead } from '../data/types'
 import { barWidth, pct } from '../lib/format'
@@ -17,7 +17,7 @@ export default function ManagerDashboard({
   const inP = LEADS.filter((l) => previewSees(l) && inPeriod(l, period))
   // One row per active salesperson, worked out from their leads and tasks.
   // The owner previewing a manager sees that manager's salespeople; a manager's own list is already theirs only.
-  const reps = PREVIEW.role === 'manager' && PREVIEW.name ? SALESPEOPLE.filter((r) => managerOf(r) === PREVIEW.name) : SALESPEOPLE
+  const reps = PREVIEW.role === 'manager' && PREVIEW.name ? SALESPEOPLE.filter((r) => reportsTo(r, PREVIEW.name)) : SALESPEOPLE
   const team = reps.map((rep) => {
     const mine = inP.filter((l) => l.rep === rep)
     return {

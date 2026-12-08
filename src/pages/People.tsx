@@ -102,7 +102,7 @@ export default function People() {
   type Group = { key: string; title: string; sub: string; head?: User; people: User[] }
   const groups = ([
     ...mgrs.map((m) => {
-      const team = users.filter((u) => u.role === 'sales' && u.managerId === m.id)
+      const team = users.filter((u) => u.role === 'sales' && (u.managerId === m.id || !!u.alsoManagers?.includes(m.id)))
       return { key: m.id, title: m.id === me.id ? `${m.name} (you)` : m.name, sub: `Manager · ${team.length} ${team.length === 1 ? 'salesperson' : 'salespeople'}`, head: m, people: team }
     }),
     { key: 'bdm', title: 'BDMs', sub: 'HNI and Ultra HNI leads, plus events', people: users.filter((u) => u.role === 'bdm') },
@@ -319,8 +319,8 @@ function PersonDialog({
 }) {
   const [v, setV] = useState<UserInput>(() =>
     user
-      ? { name: user.name, email: user.email, phone: user.phone, role: user.role, campaigns: user.campaigns ?? [], managerId: user.managerId ?? '', password: '', active: user.active, mustChange: user.mustChange }
-      : { name: '', email: '', phone: '', role: 'sales', campaigns: [], managerId: '', password: strongPassword(), active: true, mustChange: true },
+      ? { name: user.name, email: user.email, phone: user.phone, role: user.role, campaigns: user.campaigns ?? [], managerId: user.managerId ?? '', alsoManagers: user.alsoManagers ?? [], password: '', active: user.active, mustChange: user.mustChange }
+      : { name: '', email: '', phone: '', role: 'sales', campaigns: [], managerId: '', alsoManagers: [], password: strongPassword(), active: true, mustChange: true },
   )
   const [show, setShow] = useState(!user)
   const [error, setError] = useState('')
@@ -386,6 +386,30 @@ function PersonDialog({
             </select>
             <span className="text-[11px] font-normal">That manager tracks this salesperson's leads and tasks, and can edit their account. Managers see only their own salespeople.</span>
           </label>
+        ) : null}
+
+        {managers && v.role === 'sales' && v.managerId && managers.length > 1 ? (
+          <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0">
+            <legend className="mb-1 text-xs font-medium text-ink-mute">Also reports to (they see this salesperson's leads too)</legend>
+            <span className="flex flex-wrap gap-x-4 gap-y-1.5">
+              {managers
+                .filter((m) => m.id !== v.managerId)
+                .map((m) => {
+                  const on = !!v.alsoManagers?.includes(m.id)
+                  return (
+                    <label key={m.id} className="flex cursor-pointer items-center gap-1.5 text-[13px] text-ink">
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() => set('alsoManagers', on ? (v.alsoManagers ?? []).filter((x) => x !== m.id) : [...(v.alsoManagers ?? []), m.id])}
+                        className="h-4 w-4 accent-rail"
+                      />
+                      {m.name}
+                    </label>
+                  )
+                })}
+            </span>
+          </fieldset>
         ) : null}
 
         <div className="grid gap-3 sm:grid-cols-2">

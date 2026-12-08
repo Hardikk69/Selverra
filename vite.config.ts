@@ -5,8 +5,8 @@ import { fetchMeta, keepLost, type MetaData as Pull } from './server/meta.ts'
 import { checkNew, type Saved } from './server/score.ts'
 import { runCopilot } from './server/copilot.ts'
 import { handleAuth, loadAccounts, sessionUser, type AuthEnv, type PublicUser } from './server/auth.ts'
-import { scopeMeta, scopeScores } from './server/scope.ts'
-import { handleCrm, loadDoc, scopeCrm } from './server/crm.ts'
+import { scopeScores } from './server/scope.ts'
+import { handleCrm, loadDoc, scopeFor } from './server/crm.ts'
 import { supabaseStore } from './server/db.ts'
 
 /** The signed-in user authApi put on the request before metaApi and scoreApi run. */
@@ -55,7 +55,7 @@ export default defineConfig(async ({ mode }) => {
       )
     }
     const user = userOf(req)
-    const scoped = async (d: Pull) => scopeCrm(scopeMeta(d, user), user, await loadDoc(authEnv.store))
+    const scoped = async (d: Pull) => scopeFor(d, user, await loadDoc(authEnv.store))
     if (last) return void scoped(last).then((d) => send(200, d)).catch(fail(res))
     cache.data.then(
       (data) => scoped(data).then((d) => send(200, d)).catch(fail(res)),
@@ -81,7 +81,7 @@ export default defineConfig(async ({ mode }) => {
     const user = userOf(req)
     // Managers and salespeople get scores for their own campaigns' leads only.
     const mine = async () =>
-      user.role === 'owner' ? scores : last ? scopeScores(scores, scopeCrm(scopeMeta(last, user), user, await loadDoc(authEnv.store))) : {}
+      user.role === 'owner' ? scores : last ? scopeScores(scores, scopeFor(last, user, await loadDoc(authEnv.store))) : {}
     if (r.method !== 'POST') return void mine().then((m) => send(200, m)).catch(fail(res))
     let raw = ''
     r.on('data', (c) => void (raw += String(c)))

@@ -12,6 +12,8 @@ export type User = {
   campaigns?: string[]
   /** Salespeople: the manager they report to. Sent to the owner and to that manager only. */
   managerId?: string
+  /** Salespeople shared by more than one manager: the other managers' ids. */
+  alsoManagers?: string[]
   /** Managers, on their own session: the names of their salespeople. */
   team?: string[]
   active: boolean
@@ -41,7 +43,7 @@ export const logout = () => call('/api/auth/logout', 'POST').finally(() => locat
 export const changePassword = (current: string, next: string) => call('/api/auth/password', 'POST', { current, next })
 
 export const listUsers = () => call<{ users: User[] }>('/api/users').then((b) => b.users)
-export type UserInput = { name: string; email: string; phone: string; role: Role; campaigns: string[]; managerId?: string; password: string; active: boolean; mustChange: boolean }
+export type UserInput = { name: string; email: string; phone: string; role: Role; campaigns: string[]; managerId?: string; alsoManagers?: string[]; password: string; active: boolean; mustChange: boolean }
 export const createUser = (u: UserInput) => call<{ user: User }>('/api/users', 'POST', u).then((b) => b.user)
 export const updateUser = (id: string, patch: Partial<UserInput>) =>
   call<{ user: User }>(`/api/users/${id}`, 'PATCH', patch).then((b) => b.user)
@@ -54,9 +56,11 @@ export const roleName = (r: Role) => ROLE_NAME[r]
  * Put the staff list into MEMBERS and SALESPEOPLE, which the assign-to dropdowns read. A salesperson's team is
  * their manager's name. A manager's SALESPEOPLE are their own team only.
  */
-export function setMembers(users: { id?: string; name: string; role: Role; active: boolean; email?: string; managerId?: string }[]) {
-  const nameOf = (id?: string) => users.find((m) => m.id === id && m.role === 'manager')?.name ?? '—'
-  MEMBERS.splice(0, MEMBERS.length, ...users.map((u) => ({ name: u.name, role: ROLE_NAME[u.role], team: u.role === 'sales' ? nameOf(u.managerId) : '—', email: u.email ?? '', active: u.active })))
+export function setMembers(users: { id?: string; name: string; role: Role; active: boolean; email?: string; managerId?: string; alsoManagers?: string[] }[]) {
+  const nameOf = (id?: string) => users.find((m) => m.id === id && m.role === 'manager')?.name
+  // A salesperson shared by several managers gets all their names: "Hardik, Priya".
+  const teamOf = (u: { managerId?: string; alsoManagers?: string[] }) => [u.managerId, ...(u.alsoManagers ?? [])].map(nameOf).filter(Boolean).join(', ') || '—'
+  MEMBERS.splice(0, MEMBERS.length, ...users.map((u) => ({ name: u.name, role: ROLE_NAME[u.role], team: u.role === 'sales' ? teamOf(u) : '—', email: u.email ?? '', active: u.active })))
   const me = SESSION.user
   const mine = (u: { name: string }) => me?.role !== 'manager' || !me.team || me.team.includes(u.name)
   SALESPEOPLE.splice(0, SALESPEOPLE.length, ...users.filter((u) => u.role === 'sales' && u.active && mine(u)).map((u) => u.name))

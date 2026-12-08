@@ -34,6 +34,8 @@ type Account = {
   campaigns?: string[]
   /** Salespeople only: the manager they report to, who may add, edit and switch off their account. */
   managerId?: string
+  /** Salespeople shared by more than one manager: the other managers' ids. They see and run this salesperson too. */
+  alsoManagers?: string[]
   active: boolean
   /** Ask for a new password at the next sign-in (set on create and on an owner reset). */
   mustChange: boolean
@@ -83,7 +85,9 @@ function same(a: string, b: string) {
 const strip = ({ salt: _s, hash: _h, ver: _v, ...u }: Account): PublicUser => u
 /** The signed-in view of an account: a manager also carries the names of the salespeople under them. */
 const withTeam = (a: Account, all: Account[]): PublicUser =>
-  a.role === 'manager' ? { ...strip(a), team: all.filter((x) => x.role === 'sales' && x.managerId === a.id).map((x) => x.name) } : strip(a)
+  a.role === 'manager' ? { ...strip(a), team: all.filter((x) => x.role === 'sales' && reportsTo(x, a.id)).map((x) => x.name) } : strip(a)
+/** Does this salesperson report to that manager, as their main manager or one of the others? */
+const reportsTo = (a: Account, managerId: string) => a.managerId === managerId || !!a.alsoManagers?.includes(managerId)
 const ownerUser = (env: AuthEnv): PublicUser => ({
   id: 'owner',
   name: env.ADMIN_NAME || 'Owner',
@@ -217,7 +221,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
    * Accounts this user may see in full and change: every one for the owner; for a manager, salespeople under them
    * and salespeople under no manager (editing one does not move it under them).
    */
-  const runs = (a: Account) => isOwner || (me.role === 'manager' && a.role === 'sales' && (!a.managerId || a.managerId === me.id))
+  const runs = (a: Account) => isOwner || (me.role === 'manager' && a.role === 'sales' && (!a.managerId || reportsTo(a, me.id)))
   if (pathname === '/api/users' && req.method === 'GET') {
     // Everyone else needs names to assign leads and tasks, nothing more.
     const users = accounts.filter((a) => runs(a) || a.active).map((a) => (runs(a) ? strip(a) : { id: a.id, name: a.name, role: a.role, active: a.active }))
@@ -227,6 +231,8 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
   // A manager grants only campaigns they can see themselves.
   const grantable = (v: unknown) => (isOwner ? ids(v) : ids(v).filter((c) => me.campaigns?.includes(c)))
   const managerOf = (v: unknown) => accounts.find((m) => m.id === v && m.role === 'manager')?.id
+  /** The other managers a salesperson reports to: real managers only, never the main one. */
+  const others = (v: unknown, main?: string) => (Array.isArray(v) ? [...new Set(v.map(managerOf).filter((x): x is string => !!x && x !== main))] : [])
 
   if (pathname === '/api/users' && req.method === 'POST') {
     const b = await body(req)
@@ -250,6 +256,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
       role,
       campaigns: grantable(b.campaigns),
       managerId: role !== 'sales' ? undefined : isOwner ? managerOf(b.managerId) : me.id,
+      alsoManagers: role === 'sales' && isOwner && managerOf(b.managerId) ? others(b.alsoManagers, managerOf(b.managerId)) : undefined,
       active: b.active !== false,
       mustChange: b.mustChange !== false,
       salt,
@@ -276,7 +283,9 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
     if ('phone' in b) a.phone = str(b.phone)
     if (isOwner && (b.role === 'owner' || b.role === 'manager' || b.role === 'sales' || b.role === 'bdm')) a.role = b.role
     if (isOwner && 'managerId' in b) a.managerId = managerOf(b.managerId)
+    if (isOwner && ('alsoManagers' in b || 'managerId' in b)) a.alsoManagers = a.managerId ? others(b.alsoManagers ?? a.alsoManagers, a.managerId) : []
     if (a.role !== 'sales') delete a.managerId
+    if (a.role !== 'sales' || !a.alsoManagers?.length) delete a.alsoManagers
     // A manager's edit keeps any campaigns the owner granted that the manager cannot see.
     if ('campaigns' in b) a.campaigns = [...(isOwner ? [] : (a.campaigns ?? []).filter((c) => !me.campaigns?.includes(c))), ...grantable(b.campaigns)]
     if (typeof b.mustChange === 'boolean') a.mustChange = b.mustChange

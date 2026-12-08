@@ -50,6 +50,8 @@ export const managerOf = (rep: string) => {
   const t = MEMBERS.find((m) => m.name === rep && m.role === 'Salesperson')?.team
   return t && t !== '—' ? t : ''
 }
+/** Does this salesperson report to that manager (one of possibly several)? */
+export const reportsTo = (rep: string, manager: string) => managerOf(rep).split(', ').includes(manager)
 /** Active managers' names, for the manager filters. */
 export const managers = () => MEMBERS.filter((m) => m.role === 'Manager' && m.active).map((m) => m.name)
 
@@ -226,7 +228,7 @@ export function matchesFilters(l: Lead, f: LeadFilters) {
     (f.stage === 'All' || l.stage === f.stage) &&
     (f.status === 'All' || l.status === f.status) &&
     (f.rep === 'All' || l.rep === f.rep) &&
-    (!f.manager || f.manager === 'All' || l.rep === f.manager || managerOf(l.rep) === f.manager) &&
+    (!f.manager || f.manager === 'All' || l.rep === f.manager || reportsTo(l.rep, f.manager)) &&
     (f.collection === 'All' || l.collection === f.collection) &&
     (!f.category || f.category === 'All' || (l.category || 'Regular') === f.category) &&
     (!f.event || f.event === 'All' || l.event === f.event) &&

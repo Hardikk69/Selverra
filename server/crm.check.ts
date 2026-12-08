@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types server/crm.check.ts
 import assert from 'node:assert/strict'
 import type { MetaData } from './meta.ts'
-import { AUTO_RULES, applyOps, autoAssign, can, fillDoc, freshDoc as blankDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, sheetTabs, viewDoc } from './crm.ts'
+import { AUTO_RULES, applyOps, autoAssign, can, fillDoc, freshDoc as blankDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, scopeFor, sheetTabs, viewDoc } from './crm.ts'
 
 // Automatic rules start off; the checks below run with every rule switched on.
 const freshDoc = (now?: Date) => {
@@ -158,6 +158,13 @@ const scoped = scopeCrm(pull, priya, v)
 assert.deepEqual(scoped.leads.map((l) => l.id), ['a'])
 assert.equal(scoped.leads[0].field_data[0].values[0], '+91982•••••45')
 assert.equal(maskPhone('No phone'), 'No phone')
+
+// A lead assigned to someone reaches them, and their manager, even from a campaign they were not given.
+{
+  const far = { ...m, campaigns: [], adsets: [], ads: [], social: [], forms: [], leads: [{ id: 'a', adset_id: 'x', field_data: [] }, { id: 'b', adset_id: 'x', field_data: [] }, { id: 'u', adset_id: 'x', field_data: [] }] } as unknown as MetaData
+  assert.deepEqual(scopeFor(far, { ...priya, campaigns: [] }, v).leads.map((l) => l.id), ['a'])
+  assert.deepEqual(scopeFor(far, { ...mira, campaigns: [], team: ['Priya'] }, v).leads.map((l) => l.id), ['a'])
+}
 // Shared module settings reach a salesperson; per-lead records only for their own leads, and their save keeps others'.
 v.modules = { rates: { '22K Yellow Gold': 7800 }, services: [{ leadId: 'a', id: 's1' }, { leadId: 'b', id: 's2' }] }
 assert.deepEqual(viewDoc(v, priya).modules, { rates: { '22K Yellow Gold': 7800 }, services: [{ leadId: 'a', id: 's1' }], catalogue: undefined, batches: undefined, estimates: [], orders: [], activity: [], profiles: {} })

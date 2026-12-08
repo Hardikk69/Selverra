@@ -5,7 +5,7 @@ import { useSyncExternalStore } from 'react'
 import { applyOps, can as canFor, fillDoc, fromLeadSource, purchasesOf, seesEvent, type Doc, type Op } from '../../server/crm.ts'
 import { SESSION } from './auth'
 import { loadMeta } from './meta'
-import { AD_SETS, CAMPAIGNS, EXPORT_COLUMNS, LEADS, TASKS, VISITS, dayIso, leadBase, leadRow, managerOf, phoneKey, taskWhen } from './store'
+import { AD_SETS, CAMPAIGNS, EXPORT_COLUMNS, LEADS, TASKS, VISITS, dayIso, leadBase, leadRow, phoneKey, reportsTo, taskWhen } from './store'
 import type { Lead, Stage, Task, Temp } from './types'
 
 export type { Op } from '../../server/crm.ts'
@@ -43,7 +43,7 @@ export const previewSees = (l: Lead) => {
   const scope = canAs(PREVIEW.role, 'leads.scope')
   // A previewed manager sees their own, their salespeople's and unassigned leads, as the server gives a manager.
   if (scope === 'Their team' && PREVIEW.role === 'manager' && PREVIEW.name)
-    return l.rep === PREVIEW.name || l.rep === 'Unassigned' || managerOf(l.rep) === PREVIEW.name
+    return l.rep === PREVIEW.name || l.rep === 'Unassigned' || reportsTo(l.rep, PREVIEW.name)
   return (
     scope !== 'Only their own' ||
     l.rep === PREVIEW.name ||

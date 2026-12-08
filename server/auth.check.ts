@@ -69,4 +69,14 @@ const s = await login('sam@x.in', 'password1')
 assert.equal((await call(s, 'POST', '/api/users', person('Kid', 'sales'))).status, 403)
 assert.equal((await call(m, 'DELETE', `/api/users/${p}`)).status, 200)
 
+// A salesperson shared by two managers is in both teams, and either manager may run them.
+const jay = (await call(owner, 'POST', '/api/users', person('Jay', 'sales', [], { managerId: mgr.id, alsoManagers: [other.id, mgr.id, 'nobody'] }))).body.user
+assert.deepEqual(jay.alsoManagers, [other.id])
+const o = await login('omar@x.in', 'password1')
+assert.ok((await call(o, 'GET', '/api/auth/me')).body.user.team.includes('Jay'))
+assert.ok((await call(m, 'GET', '/api/auth/me')).body.user.team.includes('Jay'))
+assert.equal((await call(o, 'PATCH', `/api/users/${jay.id}`, { phone: '1' })).status, 200)
+// Taking the main manager away clears the others too.
+assert.equal((await call(owner, 'PATCH', `/api/users/${jay.id}`, { managerId: '' })).body.user.alsoManagers, undefined)
+
 console.log('auth.check: all passed')

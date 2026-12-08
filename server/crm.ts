@@ -10,7 +10,7 @@
 // ponytail: one JSON doc, read-modify-write. Two saves landing in the same instant can drop one;
 // fine for a store team of tens. Move to D1 or a Durable Object when that bites.
 import type { MetaData } from './meta.ts'
-import { attribute, psidOf } from './scope.ts'
+import { attribute, psidOf, scopeMeta } from './scope.ts'
 
 type Row = Record<string, any>
 type Store = {
@@ -679,6 +679,20 @@ export function viewDoc(doc: Doc, user: User): Doc {
 }
 
 /** The Meta pull (already campaign-scoped) trimmed to a salesperson's own leads, phones masked if they may not see them. */
+/** Assigned to this user or, for a manager, to one of their salespeople. Unassigned leads do not count here. */
+const assignedTo = (doc: Doc, user: User) => {
+  // One pass over the doc, not a search per lead: the Meta pull can hold thousands.
+  const reps = new Set([user.name, ...(user.role === 'manager' ? (user.team ?? []) : [])])
+  const ids = new Set([
+    ...Object.entries(doc.leads).filter(([, e]) => e.rep && reps.has(e.rep)).map(([id]) => id),
+    ...doc.added.filter((l) => reps.has(l.rep) && !doc.leads[l.id]?.rep).map((l) => l.id),
+  ])
+  return (id: string) => ids.has(id)
+}
+
+/** The Meta pull as this user sees it: their campaigns plus every lead assigned to them or their team, then the CRM's own limits. */
+export const scopeFor = (m: MetaData, user: User, doc: Doc): MetaData => scopeCrm(scopeMeta(m, user, assignedTo(doc, user)), user, doc)
+
 export function scopeCrm(m: MetaData, user: User, doc: Doc): MetaData {
   if (user.role === 'owner') return m
   const s = doc.settings
