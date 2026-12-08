@@ -239,7 +239,7 @@ function loadState(): StoreState {
     batches: parsed.batches ?? [],
     teams: parsed.teams?.length ? parsed.teams : undefined,
     pipeline: parsed.pipeline,
-    collections: parsed.collections,
+    collections: parsed.collections?.length ? parsed.collections : undefined,
     rates: parsed.rates,
     services: parsed.services ?? [],
   }
