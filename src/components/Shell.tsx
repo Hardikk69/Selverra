@@ -442,39 +442,3 @@ function Alerts({ go, mini }: { go: (r: Route) => void; mini: boolean }) {
     </details>
   )
 }
-
-/** The "Preview as" role switch that sits in the dashboard headers. */
-export function RoleSwitch({ role, setRole }: { role: Role; setRole: (r: Role) => void }) {
-  if (SESSION.user?.role !== 'owner') return null
-  const opts: [Role, string][] = [
-    ['owner', 'Owner'],
-    ['manager', 'Manager'],
-    ['sales', 'Salesperson'],
-    ['bdm', 'BDM'],
-  ]
-  return (
-    <div
-      role="group"
-      aria-label="Preview dashboard as"
-      className="flex items-center gap-1 rounded-xl border border-dashed border-[#C9C0BB] bg-surface p-1"
-    >
-      <span className="px-1.5 text-xs text-ink-mute">Preview as</span>
-      {opts.map(([id, label]) => {
-        const on = id === role
-        return (
-          <button
-            key={id}
-            type="button"
-            aria-pressed={on}
-            onClick={() => setRole(id)}
-            className={`min-h-9 cursor-pointer rounded-[9px] border-0 px-3 text-[13px] ${
-              on ? 'bg-rail font-semibold text-white' : 'bg-transparent font-medium text-ink-soft'
-            }`}
-          >
-            {label}
-          </button>
-        )
-      })}
-    </div>
-  )
-}

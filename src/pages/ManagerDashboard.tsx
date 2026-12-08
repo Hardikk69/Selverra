@@ -1,21 +1,16 @@
 import { useState } from 'react'
 import { SlaBanner } from '../components/CrmDialogs'
-import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
 import { LEADS, OPEN_LEAD, periodLabel, SALESPEOPLE, TASK_FOR, TASKS, VISITS, inPeriod, managerOf } from '../data/store'
 import { PREVIEW, previewSees, save, type Op } from '../data/db'
-import { avatar, type Lead, type Role } from '../data/types'
+import { avatar, type Lead } from '../data/types'
 import { barWidth, pct } from '../lib/format'
 
 export default function ManagerDashboard({
-  role,
-  setRole,
   go,
 }: {
-  role: Role
-  setRole: (r: Role) => void
   go: (r: Route) => void
 }) {
   const [period, setPeriod] = useState<Period>('all')
@@ -66,7 +61,6 @@ export default function ManagerDashboard({
   return (
     <>
       <PageHead title="Team dashboard" sub="Your team">
-        <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
       <SlaBanner onOpen={() => go('leads')} />

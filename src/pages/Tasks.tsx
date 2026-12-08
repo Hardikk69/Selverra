@@ -1,15 +1,14 @@
 import { useState } from 'react'
-import { CalendarClock, MessageCircle, Pencil, Phone, RotateCcw, Store, Trash2 } from 'lucide-react'
+import { CalendarClock, Clock, MessageCircle, Pencil, Phone, RotateCcw, Shapes, Store, Trash2 } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import { IconPlus } from '../components/icons'
 import { Avatar, Card, PageHead, Segmented, Select, Toast } from '../components/ui'
 import { CALL_RESULTS, CallDialog, TaskDialog } from '../components/CrmDialogs'
-import { AUTO_RULES, can, DOC, save, useCrm } from '../data/db'
+import { can, save, useCrm } from '../data/db'
 import { SESSION } from '../data/auth'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASK_FOR, TASKS, dayIso, saveTasks, taskWhen } from '../data/store'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASK_FOR, TASKS, dayIso, managers, saveTasks, taskWhen } from '../data/store'
 import { TASK_CHIP, avatar, type Task, type TaskType } from '../data/types'
 
-const AUTO_LIST = AUTO_RULES.flatMap((g) => g.rules)
 
 /** One icon per kind of task, so a list reads at a glance. */
 const ICON: Record<TaskType, typeof Phone> = {
@@ -18,7 +17,7 @@ const ICON: Record<TaskType, typeof Phone> = {
   'Follow-up': RotateCcw,
   'Studio visit': Store,
   'Future contact': CalendarClock,
-  Other: RotateCcw,
+  Other: Shapes,
 }
 
 /** Sort key: date, then time. Tasks without a date (from automations) sort by their bucket. */
@@ -36,7 +35,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
   const me = SESSION.user!
   const scope = can('tasks.scope')
   const [whose, setWhose] = useState(() => (scope === 'Their team' ? 'Whole team' : 'Everyone'))
-  const [kind, setKind] = useState<'All' | 'Call' | 'Message' | 'Follow-up'>('All')
+  const [kind, setKind] = useState<'All' | 'Call' | 'Message' | 'Follow-up' | 'Other'>('All')
   const [view, setViewState] = useState<'list' | 'board'>(() => (localStorage.getItem('tasks.view') === 'board' ? 'board' : 'list'))
   const setView = (v: 'list' | 'board') => (localStorage.setItem('tasks.view', v), setViewState(v))
   const [over, setOver] = useState<string | null>(null)
@@ -47,8 +46,6 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
     return rep ? { rep } : null
   })
   const [toast, setToast] = useState<{ text: string; undo?: Task[] } | null>(null)
-  const auto = DOC.settings.auto
-  const rulesOk = me.role === 'owner' || me.role === 'manager' || can('tasks.rules') === true
   // Editing and deleting: the owner always; managers and others only as Settings → Access allows.
   const mayEdit = can('tasks.edit') === true
   const mayDelete = can('tasks.delete') === true
@@ -80,7 +77,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
     go('lead')
   }
 
-  const kindOf = (t: Task) => (t.type === 'Call' || t.type === 'Message' ? t.type : 'Follow-up')
+  const kindOf = (t: Task) => (t.type === 'Call' || t.type === 'Message' || t.type === 'Other' ? t.type : 'Follow-up')
   const mine = list
     .filter((t) => (whose === 'Everyone' || whose === 'Whole team' || t.rep === whose) && (kind === 'All' || kindOf(t) === kind))
     .sort((a, b) => sortKey(a).localeCompare(sortKey(b)))
@@ -113,15 +110,20 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
     update(t.id, { date, at, ...taskWhen(date, at) }, `Moved to ${label.toLowerCase()}.`)
   }
 
-  const people = [...new Set([...(scope === 'Only their own' ? [] : SALESPEOPLE), ...list.map((t) => t.rep)])].filter((r) => r && r !== 'Unassigned')
-  const autoOn = AUTO_LIST.filter((r) => auto[r.id] !== false).length
+  // The owner sees managers first, then salespeople, so every person's tasks can be picked.
+  const bosses = me.role === 'owner' ? managers() : []
+  const people = [...new Set([...bosses, ...(scope === 'Only their own' ? [] : SALESPEOPLE), ...list.map((t) => t.rep)])].filter((r) => r && r !== 'Unassigned')
+  /** Who a task can be handed to from its card. */
+  const assignees = [...new Set([me.name, ...bosses, ...SALESPEOPLE])]
 
-  /** One task, as a card: done circle, type icon, what to do, who it is for and when. */
+  /** One task, as a card: a coloured edge for its kind, what to do and when, then who it is for. */
   const card = (t: Task, board = false) => {
     const [initials, bg] = avatar(t.rep)
     const late = t.due === 'overdue' && !t.done
     const Icon = ICON[t.type] ?? RotateCcw
+    const chip = TASK_CHIP[t.type] ?? TASK_CHIP.Other
     const known = t.lead && LEADS.some((l) => l.id === t.leadId || l.name === t.lead)
+    const when = `${t.date && t.due !== 'today' ? dayLabel(t.date).split(',')[0] + ' · ' : ''}${t.at ?? t.time}`
     return (
       <article
         key={t.id}
@@ -131,62 +133,82 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
           e.dataTransfer.effectAllowed = 'move'
         }}
         onDragEnd={() => setOver(null)}
-        className={`group flex items-start gap-3 rounded-xl border bg-surface p-3.5 transition-colors hover:border-[#D6CCC7] ${
-          late ? 'border-[#F3D3CD]' : 'border-[#E8E2DE]'
-        } ${board && mayEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
+        className={`group relative flex flex-col gap-2.5 overflow-hidden rounded-xl border bg-surface py-3 pr-3 pl-4 shadow-[0_1px_2px_rgba(43,39,36,0.05)] transition hover:shadow-[0_4px_14px_rgba(43,39,36,0.08)] ${
+          late ? 'border-[#F3D3CD]' : 'border-[#ECE6E2]'
+        } ${t.done ? 'opacity-70' : ''} ${board && mayEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
-        <button
-          type="button"
-          onClick={() => toggle(t)}
-          aria-label={t.done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`}
-          aria-pressed={t.done}
-          className={`mt-0.5 flex h-[22px] w-[22px] shrink-0 cursor-pointer items-center justify-center rounded-full border-2 p-0 transition-colors ${
-            t.done ? 'border-plum bg-plum text-white' : 'border-[#CFC6C2] bg-surface text-transparent hover:border-plum hover:text-plum'
-          }`}
-        >
-          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-            <path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-        </button>
+        <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${late ? 'bg-bad' : `${chip} bg-current!`}`} />
 
-        <span aria-hidden="true" className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg ${TASK_CHIP[t.type] ?? TASK_CHIP.Other}`}>
-          <Icon size={15} />
-        </span>
-
-        <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <span className={`flex items-center gap-2 text-sm font-semibold ${t.done ? 'text-ink-mute line-through' : 'text-ink'}`}>
-            {t.urgent && !t.done ? <span title="High priority" className="h-2 w-2 shrink-0 rounded-full bg-bad" /> : null}
-            <span className={board ? 'break-words' : 'truncate'}>{t.title}</span>
+        <div className="flex items-start gap-2.5">
+          <button
+            type="button"
+            onClick={() => toggle(t)}
+            aria-label={t.done ? `Mark not done: ${t.title}` : `Mark done: ${t.title}`}
+            aria-pressed={t.done}
+            className={`mt-px flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full border-2 p-0 transition-colors ${
+              t.done ? 'border-plum bg-plum text-white' : 'border-[#CFC6C2] bg-surface text-transparent hover:border-plum hover:text-plum'
+            }`}
+          >
+            <svg width="11" height="11" viewBox="0 0 12 12" aria-hidden="true">
+              <path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <span className={`min-w-0 flex-1 text-sm leading-5 font-semibold ${t.done ? 'text-ink-mute line-through' : 'text-ink'} ${board ? 'break-words' : 'truncate'}`}>
+            {t.urgent && !t.done ? <span title="High priority" className="mr-1.5 inline-block h-2 w-2 rounded-full bg-bad align-middle" /> : null}
+            {t.title}
           </span>
-          <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-ink-soft">
-            <span className="font-medium">{t.type}</span>
-            {t.lead ? (
-              <>
-                <span aria-hidden="true">·</span>
-                {known ? (
-                  <button type="button" draggable={false} onClick={() => openLead(t.lead, t.leadId)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-medium text-plum hover:underline">
-                    {t.lead}
-                  </button>
-                ) : (
-                  <span>{t.lead}</span>
-                )}
-              </>
-            ) : null}
-            {t.context && !board ? (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="truncate">{t.context}</span>
-              </>
-            ) : null}
+          <span
+            className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums ${
+              late ? 'bg-[#FDE8E6] text-bad' : 'bg-well text-ink-soft'
+            }`}
+          >
+            <Clock size={12} aria-hidden="true" />
+            {when}
           </span>
         </div>
 
-        <div className="flex shrink-0 flex-col items-end gap-1.5">
-          <span className={`rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums ${late ? 'bg-[#FDE8E6] text-bad' : 'bg-well text-ink'}`}>
-            {t.date && t.due !== 'today' ? dayLabel(t.date).split(',')[0] + ' · ' : ''}
-            {t.at ?? t.time}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[30px] text-xs text-ink-soft">
+          <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold ${chip}`}>
+            <Icon size={12} aria-hidden="true" />
+            {t.type}
           </span>
-          <span className="flex items-center gap-1">
+          {t.lead ? (
+            known ? (
+              <button type="button" draggable={false} onClick={() => openLead(t.lead, t.leadId)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-plum hover:underline">
+                {t.lead}
+              </button>
+            ) : (
+              <span className="font-medium text-ink">{t.lead}</span>
+            )
+          ) : null}
+          {t.context ? <span className={`min-w-0 text-ink-mute ${board ? 'basis-full' : 'truncate'}`}>{t.context}</span> : null}
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2 pl-[30px]">
+          {assign && !t.done ? (
+            <label className="flex min-w-0 items-center gap-1.5 text-xs text-ink-soft">
+              <Avatar initials={initials} bg={bg} />
+              <span className="sr-only">Assigned to</span>
+              <select
+                value={t.rep}
+                draggable={false}
+                onChange={(e) => update(t.id, { rep: e.target.value }, `Given to ${e.target.value}.`)}
+                className="min-h-7 max-w-[160px] cursor-pointer truncate rounded-md border border-transparent bg-transparent px-1 text-xs font-medium text-ink hover:border-line focus:border-line"
+              >
+                {[...new Set([t.rep, ...assignees])].map((r) => (
+                  <option key={r} value={r}>
+                    {r === me.name ? `${r} (me)` : r}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : (
+            <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-ink-soft">
+              <Avatar initials={initials} bg={bg} />
+              <span className="truncate">{t.rep}</span>
+            </span>
+          )}
+          <span className="flex items-center gap-0.5">
             {/* Shown on hover or keyboard focus, so the list stays calm. */}
             {mayEdit && !t.done ? (
               <button
@@ -194,7 +216,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
                 onClick={() => setDialog({ task: t })}
                 aria-label={`Edit: ${t.title}`}
                 title="Edit"
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-ink-mute opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-well hover:text-ink"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-ink-mute opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-well hover:text-ink [@media(hover:none)]:opacity-100"
               >
                 <Pencil size={14} />
               </button>
@@ -205,15 +227,10 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
                 onClick={() => remove(t)}
                 aria-label={`Delete: ${t.title}`}
                 title="Delete"
-                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-ink-mute opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-[#FDE8E6] hover:text-bad"
+                className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-ink-mute opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-[#FDE8E6] hover:text-bad [@media(hover:none)]:opacity-100"
               >
                 <Trash2 size={14} />
               </button>
-            ) : null}
-            {t.rep !== 'Unassigned' ? (
-              <span title={t.rep}>
-                <Avatar initials={initials} bg={bg} />
-              </span>
             ) : null}
           </span>
         </div>
@@ -228,7 +245,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
           {title}
           <span className="rounded-full bg-chip px-1.5 text-[11px] text-ink-mute">{items.length}</span>
         </h2>
-        <div className="flex flex-col gap-2">{items.map((t) => card(t))}</div>
+        <div className="grid gap-2.5 xl:grid-cols-2">{items.map((t) => card(t))}</div>
       </section>
     ) : null
 
@@ -262,6 +279,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             { id: 'Call', label: 'Calls' },
             { id: 'Message', label: 'Messages' },
             { id: 'Follow-up', label: 'Follow-ups' },
+            { id: 'Other', label: 'Other' },
           ]}
         />
         {scope === 'Only their own' ? (
@@ -285,7 +303,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
       {open.length === 0 ? (
         <Card className="flex flex-col items-center gap-2 py-12 text-center">
           <p className="m-0 text-base font-semibold text-ink">{done.length ? 'All done. Nice work.' : 'No tasks yet'}</p>
-          <p className="m-0 max-w-[420px] text-sm text-ink-mute">A task is a call, a message or a follow-up you need to remember.</p>
+          <p className="m-0 max-w-[420px] text-sm text-ink-mute">A task is a call, a message, a follow-up or anything else you need to remember.</p>
           <button
             type="button"
             onClick={() => setDialog({})}
@@ -340,55 +358,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             <span className="group-open:hidden">Show {done.length} done</span>
             <span className="hidden group-open:inline">Hide done</span>
           </summary>
-          <div className="mt-2 flex flex-col gap-2">{done.map((t) => card(t))}</div>
-        </details>
-      ) : null}
-
-      {/* Automations are set once and rarely touched, so they stay folded away. */}
-      {rulesOk ? (
-        <details className="group rounded-[14px] border border-line bg-surface">
-          <summary className="flex cursor-pointer list-none items-center justify-between gap-3 px-5 py-4 select-none">
-            <span>
-              <span className="block text-sm font-semibold text-ink">Automatic follow-ups</span>
-              <span className="block text-xs text-ink-mute">Tasks the CRM makes when a lead's stage changes · {autoOn} of {AUTO_LIST.length} on</span>
-            </span>
-            <span aria-hidden="true" className="text-ink-mute transition-transform group-open:rotate-180">▾</span>
-          </summary>
-          <div className="grid gap-x-8 border-t border-line-soft px-5 py-2 md:grid-cols-2">
-            {AUTO_RULES.map((g) => (
-              <section key={g.group} className="flex flex-col py-2">
-                <h3 className="m-0 py-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase">{g.group}</h3>
-                {g.rules.map((r) => {
-                  const isOn = auto[r.id] !== false
-                  return (
-                    <label key={r.id} className="flex cursor-pointer items-center gap-3 py-2">
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className={`text-[13px] font-semibold ${isOn ? 'text-ink' : 'text-ink-mute'}`}>{r.title}</span>
-                        <span className="text-xs text-ink-soft">{r.sub}</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        checked={isOn}
-                        onChange={() => {
-                          const err = save([{ t: 'settings', patch: { auto: { [r.id]: !isOn } } }])
-                          if (err) setToast({ text: err })
-                        }}
-                        className="peer sr-only"
-                      />
-                      <span
-                        aria-hidden="true"
-                        className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-plum/30 ${
-                          isOn ? 'bg-plum' : 'bg-[#D8D2CE]'
-                        }`}
-                      >
-                        <span className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${isOn ? 'translate-x-4' : 'translate-x-0'}`} />
-                      </span>
-                    </label>
-                  )
-                })}
-              </section>
-            ))}
-          </div>
+          <div className="mt-2 grid gap-2.5 xl:grid-cols-2">{done.map((t) => card(t))}</div>
         </details>
       ) : null}
 

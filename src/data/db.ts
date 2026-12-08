@@ -12,6 +12,8 @@ export type { Op } from '../../server/crm.ts'
 export { AUTO_RULES, OUTCOMES, SCOPES, DEFAULT_ACCESS, groupOf, CATEGORIES, purchasesOf, fromLeadSource } from '../../server/crm.ts'
 
 export let DOC: Doc = fillDoc(null)
+/** The owner's busy time that a 'YYYY-MM-DDTHH:MM' falls in, if any. Only the owner and managers have slots. */
+export const busyAt = (at: string) => DOC.slots.find((x) => x.date === at.slice(0, 10) && x.from <= at.slice(11, 16) && at.slice(11, 16) < x.to)
 /** The last save the server refused, shown by App until the next save. */
 export const SAVE_ERROR = { text: '' }
 

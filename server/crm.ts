@@ -82,7 +82,7 @@ export type Settings = {
     /** Unassigned longer than this raises the alert. */
     slaMins: number
   }
-  /** Automatic follow-up rules by id (AUTO_RULES); missing = on. */
+  /** Automatic follow-up rules by id (AUTO_RULES); missing = off, so each rule is switched on by hand. */
   auto: Record<string, boolean>
   /** Per team: managers, sales, agency. Keys are 'section.open', 'section.scope', 'section.action'. */
   access: Record<string, Access>
@@ -99,6 +99,8 @@ export type Doc = {
   history: Row[]
   /** Events: date, host, expenses, check-ins, who it is shared with (src/pages/Events.tsx). */
   events: Row[]
+  /** The owner's busy times on the Calendar: { id, date, from, to, note }. Only the owner and managers see them. */
+  slots: Row[]
 }
 
 export type Op =
@@ -116,6 +118,8 @@ export type Op =
   | { t: 'history'; entry: Row }
   | { t: 'event'; event: Row }
   | { t: 'unevent'; id: string }
+  | { t: 'slot'; slot: Row }
+  | { t: 'unslot'; id: string }
 
 export const OUTCOMES = ['No answer', 'Talked', 'Messaged', 'Visit booked', 'Call later', 'Not interested', 'No reply', 'Other'] as const
 export type Outcome = (typeof OUTCOMES)[number]
@@ -133,7 +137,7 @@ export const AUTO_RULES: { group: string; rules: { id: string; title: string; su
     group: 'While chasing',
     rules: [
       { id: 'messaged', title: 'Lead moves to Messaged', sub: 'Call task for the next day' },
-      { id: 'noAnswer', title: 'A call is not answered', sub: 'Next call task after 1 day, up to Call 4, then No reply' },
+      { id: 'noAnswer', title: 'A call is not answered', sub: 'Next call task after 1 day, up to Call 4' },
     ],
   },
   {
@@ -246,6 +250,7 @@ export function freshDoc(now = new Date()): Doc {
     },
     history: [],
     events: [],
+    slots: [],
   }
 }
 
@@ -258,9 +263,14 @@ export function fillDoc(d: Partial<Doc> | null | undefined): Doc {
   const tasks = (d.tasks ?? f.tasks)
     .filter((t) => t.auto !== 'assigned' && t.auto !== 'unassigned')
     .map((t) => (t.type === 'Site visit' ? { ...t, type: 'Studio visit' } : t))
+  // 'No reply' is a call result now, not a stage: those leads stay at their last call.
+  const leads = Object.fromEntries(Object.entries(d.leads ?? {}).map(([id, e]) => [id, e.stage === 'No reply' ? { ...e, stage: 'Call 4' } : e]))
+  const added = (d.added ?? []).map((l) => (l.stage === 'No reply' ? { ...l, stage: 'Call 4' } : l))
   return {
     ...f,
     ...d,
+    leads,
+    added,
     tasks,
     settings: { ...f.settings, ...s, assign: { ...f.settings.assign, ...s.assign }, sheet: { ...f.settings.sheet, ...s.sheet } },
   } as Doc
@@ -300,7 +310,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
   }
   let n = 0
   const task = (rule: string, id: string, name: string, type: string, title: string, context: string, date: string, time: string) => {
-    if (s.auto[rule] === false) return
+    if (s.auto[rule] !== true) return
     doc.tasks.push({
       id: `${rule}-${id}-${now.getTime().toString(36)}-${n++}`,
       type, title, lead: name, leadId: id, context, rep: repOf(doc, id), done: false, date, at: time, auto: rule,
@@ -340,7 +350,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       close(id)
       task('purchased', id, name, 'Call', `Thank-you call: ${name}`, 'Bought 3 days ago', localDay(now, 3), '11:00')
     }
-    if (to === 'No reply' || to === 'Not interested') close(id)
+    if (to === 'Not interested') close(id)
     return null
   }
 
@@ -381,7 +391,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         e.category = patch.category || undefined
         log(op.id, 'edit', `Category: ${patch.category || 'Regular'}`)
         // Someone outside the BDM team spotted an HNI: put it in front of the BDMs.
-        if (!wasHni && isHni(doc, op.id) && user.role !== 'bdm' && s.auto.hni !== false)
+        if (!wasHni && isHni(doc, op.id) && user.role !== 'bdm' && s.auto.hni === true)
           doc.tasks.push({
             id: `hni-${op.id}-${now.getTime().toString(36)}`, type: 'Other', title: `Review ${patch.category} lead: ${name}`, lead: name, leadId: op.id,
             context: `Marked ${patch.category} by ${user.name} · with ${repOf(doc, op.id)}`, rep: BDM_DESK, done: false,
@@ -479,7 +489,8 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       } else {
         close(op.id, ['Call'])
         if (op.outcome === 'No answer') {
-          if (calls >= 3) err = setStage(op.id, name, 'No reply')
+          // The fourth miss: the stage stays at Call 4 and no more call is booked.
+          if (calls >= 3) err = setStage(op.id, name, 'Call 4')
           else {
             err = setStage(op.id, name, `Call ${calls + 1}`)
             task('noAnswer', op.id, name, 'Call', `Call ${name} again`, `Call ${calls + 2} · no answer last time`, localDay(now, 1), localHM(now))
@@ -489,8 +500,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         } else if (op.outcome === 'Visit booked') err = setStage(op.id, name, 'Visit scheduled', { visitAt: op.visitAt })
         else if (op.outcome === 'Call later') err = setStage(op.id, name, 'Future contact', { followDate: op.followDate })
         else if (op.outcome === 'Not interested') err = setStage(op.id, name, 'Not interested')
-        else if (op.outcome === 'No reply') err = setStage(op.id, name, 'No reply')
-        // 'Other': the note is the record; the stage stays and the call task is ticked off.
+        // 'No reply' and 'Other': the result is the record; the stage stays and the call task is ticked off.
       }
       if (err) return err
     } else if (op.t === 'visit') {
@@ -573,6 +583,19 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       const v = op.v ?? {}
       // Anyone who sees only some leads sends only those leads' entries: keep everyone else's.
       doc.modules = user.role === 'owner' || (staff && !ownOnly(user, 'leads', s)) ? v : mergeModules(doc.modules ?? {}, v, ownLead(doc, user))
+    } else if (op.t === 'slot') {
+      if (user.role !== 'owner') return 'Only the owner can block time.'
+      const v = op.slot ?? {}
+      if (typeof v.id !== 'string' || !v.id) return 'That time has no id.'
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v.date))) return 'Pick the date.'
+      if (!/^\d{2}:\d{2}$/.test(String(v.from)) || !/^\d{2}:\d{2}$/.test(String(v.to)) || v.to <= v.from) return 'Pick a start time before the end time.'
+      const clean = { id: v.id, date: v.date, from: v.from, to: v.to, note: clip(v.note, 200) }
+      const i = doc.slots.findIndex((x) => x.id === v.id)
+      if (i >= 0) doc.slots[i] = clean
+      else doc.slots.push(clean)
+    } else if (op.t === 'unslot') {
+      if (user.role !== 'owner') return 'Only the owner can free blocked time.'
+      doc.slots = doc.slots.filter((x) => x.id !== op.id)
     } else if (op.t === 'history') {
       doc.history = [{ ...op.entry, at, by: user.name }, ...doc.history].slice(0, 100)
     } else if (op.t === 'event') {
@@ -652,6 +675,8 @@ export function viewDoc(doc: Doc, user: User): Doc {
     settings: { ...s, sheet: { ...s.sheet, url: s.sheet.url ? 'set' : '' } },
     history: [],
     events: doc.events.filter((ev) => seesEvent(user, ev)),
+    // The owner's busy times are for managers, who book client visits around them.
+    slots: user.role === 'manager' ? doc.slots : [],
   }
 }
 
@@ -730,7 +755,7 @@ export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { na
   // ponytail: ignores daily caps, since the manager chose who owns the campaign.
   const holders = (c?: string) =>
     c ? staff.filter((x) => x.active && x.role === 'sales' && (a.pool[x.name]?.on ?? true) && x.campaigns?.includes(c)).map((x) => x.name) : []
-  if (doc.settings.auto.byCampaign !== false)
+  if (doc.settings.auto.byCampaign === true)
     for (const l of all) {
       const who = holders(l.campaignId)
       if (!who.length || repOf(doc, l.id) !== 'Unassigned') continue

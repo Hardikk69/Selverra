@@ -91,35 +91,102 @@ export default function People() {
   if (!users) return <Card className="text-[13px] text-ink-mute">Loading people…</Card>
 
   const needle = q.trim().toLowerCase()
-  const shown = users.filter((u) => !needle || `${u.name} ${u.email ?? ''} ${u.phone ?? ''}`.toLowerCase().includes(needle))
+  const hit = (u: Pick<User, 'name' | 'email' | 'phone'>) => !needle || `${u.name} ${u.email ?? ''} ${u.phone ?? ''}`.toLowerCase().includes(needle)
   const count = (r: User['role']) => users.filter((u) => u.role === r && u.active).length
-  const managerName = (id: string) => (id === me.id ? 'you' : (users.find((x) => x.id === id)?.name ?? 'a removed manager'))
+  const off = users.filter((u) => !u.active).length
+  const owners = users.filter((u) => u.role === 'owner' && hit(u))
+
+  // Everyone in one view, grouped: each manager with their salespeople, then BDMs, then salespeople with no manager.
+  const mgrs = users.filter((u) => u.role === 'manager')
+  const ids = new Set(mgrs.map((m) => m.id))
+  type Group = { key: string; title: string; sub: string; head?: User; people: User[] }
+  const groups = ([
+    ...mgrs.map((m) => {
+      const team = users.filter((u) => u.role === 'sales' && u.managerId === m.id)
+      return { key: m.id, title: m.id === me.id ? `${m.name} (you)` : m.name, sub: `Manager · ${team.length} ${team.length === 1 ? 'salesperson' : 'salespeople'}`, head: m, people: team }
+    }),
+    { key: 'bdm', title: 'BDMs', sub: 'HNI and Ultra HNI leads, plus events', people: users.filter((u) => u.role === 'bdm') },
+    {
+      key: 'none',
+      title: 'Salespeople with no manager',
+      sub: isOwner ? 'The owner runs them. Edit one to give them a manager.' : 'Not in any manager\'s team yet',
+      people: users.filter((u) => u.role === 'sales' && !(u.managerId && ids.has(u.managerId))),
+    },
+  ] as Group[])
+    .map((g) => ({ ...g, people: g.people.filter((u) => hit(u) || (!!g.head && hit(g.head))) }))
+    .filter((g) => (g.head ? hit(g.head) || g.people.length : g.people.length))
+
+  const cols = canAdd ? 6 : 4
+  const row = (u: User, lead = false) => (
+    <tr key={u.id} className={`border-t border-line-soft ${u.active ? '' : 'opacity-60'} ${lead ? 'bg-[#FBF9F8]' : ''}`}>
+      <td className={`py-3 pr-3 ${lead ? 'pl-5' : 'pl-11'}`}>
+        <Person u={u} />
+      </td>
+      <td className="px-3 py-3">
+        <Pill tone={ROLE_PILL[u.role]}>{roleName(u.role)}</Pill>
+      </td>
+      <td className="px-3 py-3">
+        <span className="flex flex-wrap items-center gap-1.5">
+          <Pill tone={u.active ? 'bg-[#E7F5EC] text-[#1E6B3A]' : 'bg-[#EFEEED] text-[#52504D]'}>{u.active ? 'Active' : 'Switched off'}</Pill>
+          {u.active && u.mustChange ? <Pill tone="bg-[#FEF3C7] text-[#92400E]">Not signed in yet</Pill> : null}
+        </span>
+      </td>
+      {canAdd ? <td className="px-3 py-3 text-ink-soft">{u.role === 'owner' ? 'All' : runs(u) ? campaignsLine(u.campaigns) : '—'}</td> : null}
+      <td className="px-3 py-3 text-ink-soft">{ago(u.lastLogin)}</td>
+      {canAdd ? (
+        <td className="px-5 py-3">
+          {runs(u) ? (
+            <span className="flex justify-end gap-1.5">
+              <button type="button" className={`${BTN} min-h-8 px-2.5 text-xs`} onClick={() => setEditing(u)}>
+                Edit
+              </button>
+              <button type="button" className={`${BTN} min-h-8 px-2.5 text-xs`} onClick={() => toggle(u)}>
+                {u.active ? 'Switch off' : 'Switch on'}
+              </button>
+              <button type="button" aria-label={`Delete ${u.name}`} className={`${BTN} min-h-8 px-2.5 text-xs hover:border-bad hover:text-bad`} onClick={() => remove(u)}>
+                Delete
+              </button>
+            </span>
+          ) : null}
+        </td>
+      ) : null}
+    </tr>
+  )
 
   return (
     <>
-      <div className="grid gap-3 sm:grid-cols-3">
-        {[
-          ['Managers', count('manager')],
-          ['Salespeople', count('sales')],
-          ['Switched off', users.filter((u) => !u.active).length],
-        ].map(([label, n]) => (
-          <Card key={label} className="flex flex-col gap-1">
-            <span className="text-xs font-medium text-ink-mute">{label}</span>
-            <span className="text-2xl font-bold tabular-nums">{n}</span>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        {(
+          [
+            ['Owners', 1 + count('owner'), ROLE_PILL.owner],
+            ['Managers', count('manager'), ROLE_PILL.manager],
+            ['Salespeople', count('sales'), ROLE_PILL.sales],
+            ['BDMs', count('bdm'), ROLE_PILL.bdm],
+          ] as const
+        ).map(([label, n, tone]) => (
+          <Card key={label} className="flex items-center justify-between gap-3">
+            <span className="flex flex-col gap-1">
+              <span className="text-xs font-medium text-ink-mute">{label}</span>
+              <span className="text-2xl font-bold tabular-nums">{n}</span>
+            </span>
+            <span aria-hidden="true" className={`h-9 w-9 rounded-full ${tone}`} />
           </Card>
         ))}
       </div>
 
       <Card className="p-0!">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line-soft px-5 py-4">
-          <input
-            type="search"
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-            aria-label="Search people"
-            placeholder="Search name, email or phone"
-            className={`${INPUT} max-w-[280px]`}
-          />
+          <span className="flex flex-wrap items-center gap-3">
+            <input
+              type="search"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+              aria-label="Search people"
+              placeholder="Search name, email or phone"
+              className={`${INPUT} max-w-[280px]`}
+            />
+            {off ? <span className="text-xs text-ink-mute">{off} switched off</span> : null}
+          </span>
           {canAdd ? (
             <button type="button" className={PRIMARY} onClick={() => setEditing('new')}>
               {isOwner ? '+ Add person' : '+ Add salesperson'}
@@ -141,74 +208,52 @@ export default function People() {
                 {canAdd ? <th scope="col" className="px-5 py-2.5 text-right font-medium">Actions</th> : null}
               </tr>
             </thead>
-            <tbody>
-              {/* The owner's own row: the account from the server's ADMIN_EMAIL secret. */}
-              {isOwner && (!needle || `${me.name} ${me.email}`.toLowerCase().includes(needle)) ? (
-                <tr className="border-t border-line-soft">
-                  <td className="px-5 py-3">
-                    <Person u={me} />
-                  </td>
-                  <td className="px-3 py-3">
-                    <Pill tone={ROLE_PILL.owner}>Owner</Pill>
-                  </td>
-                  <td className="px-3 py-3">
-                    <Pill tone="bg-[#E7F5EC] text-[#1E6B3A]">Active</Pill>
-                  </td>
-                  <td className="px-3 py-3 text-ink-soft">All</td>
-                  <td className="px-3 py-3 text-ink-soft">—</td>
-                  <td className="px-5 py-3 text-right text-xs text-ink-mute">Set on the server</td>
-                </tr>
-              ) : null}
-              {users.length === 0 ? (
+            {/* Owners: the server's ADMIN_EMAIL account (shown to itself), then owner accounts added here. */}
+            {(me.id === 'owner' && hit(me)) || owners.length ? (
+              <tbody>
+                <GroupHead title="Owners" sub="See everything, set access" cols={cols} />
+                {me.id === 'owner' && hit(me) ? (
+                  <tr className="border-t border-line-soft bg-[#FBF9F8]">
+                    <td className="px-5 py-3">
+                      <Person u={me} />
+                    </td>
+                    <td className="px-3 py-3">
+                      <Pill tone={ROLE_PILL.owner}>Owner</Pill>
+                    </td>
+                    <td className="px-3 py-3">
+                      <Pill tone="bg-[#E7F5EC] text-[#1E6B3A]">Active</Pill>
+                    </td>
+                    <td className="px-3 py-3 text-ink-soft">All</td>
+                    <td className="px-3 py-3 text-ink-soft">—</td>
+                    <td className="px-5 py-3 text-right text-xs text-ink-mute">Set on the server</td>
+                  </tr>
+                ) : null}
+                {owners.map((u) => row(u, true))}
+              </tbody>
+            ) : null}
+            {groups.map((g) => (
+              <tbody key={g.key}>
+                <GroupHead title={g.title} sub={g.sub} cols={cols} />
+                {g.head ? row(g.head, true) : null}
+                {g.people.map((u) => row(u))}
+                {g.head && !g.people.length ? (
+                  <tr className="border-t border-line-soft">
+                    <td colSpan={cols} className="py-3 pl-11 text-xs text-ink-mute">
+                      No salespeople in this team yet.
+                    </td>
+                  </tr>
+                ) : null}
+              </tbody>
+            ))}
+            {users.length === 0 ? (
+              <tbody>
                 <tr>
-                  <td colSpan={canAdd ? 6 : 4} className="px-5 py-8 text-center text-ink-mute">
+                  <td colSpan={cols} className="px-5 py-8 text-center text-ink-mute">
                     No managers or salespeople yet. {canAdd ? 'Add the first one with the button above.' : ''}
                   </td>
                 </tr>
-              ) : null}
-              {shown.map((u) => (
-                <tr key={u.id} className={`border-t border-line-soft ${u.active ? '' : 'opacity-60'}`}>
-                  <td className="px-5 py-3">
-                    <Person u={u} />
-                  </td>
-                  <td className="px-3 py-3">
-                    <Pill tone={ROLE_PILL[u.role]}>{roleName(u.role)}</Pill>
-                    {u.managerId ? <span className="mt-1 block text-[11px] text-ink-mute">Manager: {managerName(u.managerId)}</span> : null}
-                  </td>
-                  <td className="px-3 py-3">
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      <Pill tone={u.active ? 'bg-[#E7F5EC] text-[#1E6B3A]' : 'bg-[#EFEEED] text-[#52504D]'}>
-                        {u.active ? 'Active' : 'Switched off'}
-                      </Pill>
-                      {u.active && u.mustChange ? <Pill tone="bg-[#FEF3C7] text-[#92400E]">Not signed in yet</Pill> : null}
-                    </span>
-                  </td>
-                  {canAdd ? <td className="px-3 py-3 text-ink-soft">{runs(u) ? campaignsLine(u.campaigns) : '—'}</td> : null}
-                  <td className="px-3 py-3 text-ink-soft">{ago(u.lastLogin)}</td>
-                  {canAdd && !runs(u) ? <td className="px-5 py-3" /> : null}
-                  {runs(u) ? (
-                    <td className="px-5 py-3">
-                      <span className="flex justify-end gap-1.5">
-                        <button type="button" className={`${BTN} min-h-8 px-2.5 text-xs`} onClick={() => setEditing(u)}>
-                          Edit
-                        </button>
-                        <button type="button" className={`${BTN} min-h-8 px-2.5 text-xs`} onClick={() => toggle(u)}>
-                          {u.active ? 'Switch off' : 'Switch on'}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={`Delete ${u.name}`}
-                          className={`${BTN} min-h-8 px-2.5 text-xs hover:border-bad hover:text-bad`}
-                          onClick={() => remove(u)}
-                        >
-                          Delete
-                        </button>
-                      </span>
-                    </td>
-                  ) : null}
-                </tr>
-              ))}
-            </tbody>
+              </tbody>
+            ) : null}
           </table>
         </div>
       </Card>
@@ -230,6 +275,18 @@ export default function People() {
       {shared ? <ShareDialog {...shared} onClose={() => setShared(null)} /> : null}
       {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
     </>
+  )
+}
+
+/** A team's heading row inside the people table. */
+function GroupHead({ title, sub, cols }: { title: string; sub: string; cols: number }) {
+  return (
+    <tr className="border-t-2 border-line">
+      <th scope="rowgroup" colSpan={cols} className="bg-surface px-5 pt-4 pb-2 text-left">
+        <span className="text-[13px] font-semibold text-ink">{title}</span>
+        <span className="ml-2 text-xs font-normal text-ink-mute">{sub}</span>
+      </th>
+    </tr>
   )
 }
 
@@ -295,9 +352,10 @@ function PersonDialog({
     <Modal title={user ? `Edit ${user.name}` : managers ? 'Add a person' : 'Add a salesperson'} onClose={onClose}>
       <form onSubmit={submit} className="flex flex-col gap-4">
         {managers ? (
-          <div role="radiogroup" aria-label="Role" className="grid grid-cols-3 gap-2">
+          <div role="radiogroup" aria-label="Role" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
             {(
               [
+                ['owner', 'Owner', 'Sees everything and sets access, like you'],
                 ['manager', 'Manager', 'Runs the sales team, assigns leads and tasks'],
                 ['sales', 'Salesperson', 'Works their own leads, calls and visits'],
                 ['bdm', 'BDM', 'HNI and Ultra HNI leads, plus events'],

@@ -264,6 +264,8 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
       if (p?.length) Object.assign(e, { purchases: p, purchase: p.at(-1) })
       leads[r.id] = e
     }
+    // The owner's busy times ride in the settings table under crm.slots: no table of their own.
+    const { slots, ...crmSettings } = settings as Row
     const anyModules = profiles.length || Object.keys(modSettings).length || lists.some((l) => l.length)
     return {
       leads,
@@ -271,7 +273,8 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
       tasks,
       events: events.map((ev) => ({ ...ev, expenses: expenses.get(ev.id) ?? [] })),
       history: history.get('') ?? [],
-      settings: settings as Doc['settings'],
+      settings: crmSettings as Doc['settings'],
+      slots: arr(slots),
       modules: anyModules
         ? { ...modSettings, ...Object.fromEntries(mods.map(([k], i) => [k, lists[i]])), profiles: Object.fromEntries(profiles.map(({ leadId, ...p }) => [leadId, p])) }
         : undefined,
@@ -289,7 +292,7 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
       writeTable(MANUAL, arr(doc.added)),
       writeTable(TASKS, arr(doc.tasks)),
       writeList(HISTORY, new Map([['', arr(doc.history)]])),
-      writeSettings('crm.', doc.settings ?? {}),
+      writeSettings('crm.', { ...doc.settings, slots: arr(doc.slots) }),
       writeSettings('modules.', modSettings),
       writeTable(PROFILES, Object.entries(profiles ?? {}).map(([leadId, p]) => ({ ...(p as Row), leadId }))),
       ...Object.entries(MODULES).map(([k, s]) => writeTable(s, arr(m[k]))),

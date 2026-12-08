@@ -193,7 +193,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
   if (pathname === '/api/auth/me') return json(200, { user: me })
 
   if (pathname === '/api/auth/password' && req.method === 'POST') {
-    if (me.role === 'owner') return json(400, { error: 'The owner password is the ADMIN_PASSWORD secret on the server.' })
+    if (me.id === 'owner') return json(400, { error: 'The owner password is the ADMIN_PASSWORD secret on the server.' })
     const b = await body(req)
     const next = typeof b.next === 'string' ? b.next : ''
     if (next.length < 8) return json(400, { error: 'Use at least 8 characters.' })
@@ -236,7 +236,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
     const role = b.role === 'manager' || b.role === 'sales' || b.role === 'bdm' || (isOwner && b.role === 'owner') ? (b.role as Account['role']) : null
     if (!name) return json(400, { error: 'Enter a name.' })
     if (!validEmail(email)) return json(400, { error: 'Enter a valid email address.' })
-    if (!role) return json(400, { error: 'Pick Manager, Salesperson or BDM.' })
+    if (!role) return json(400, { error: 'Pick Owner, Manager, Salesperson or BDM.' })
     if (!isOwner && role !== 'sales') return json(403, { error: 'Managers can add salespeople only.' })
     if (password.length < 8) return json(400, { error: 'Password needs at least 8 characters.' })
     if (email === env.ADMIN_EMAIL?.toLowerCase() || accounts.some((a) => a.email === email))

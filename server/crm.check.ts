@@ -1,7 +1,14 @@
 // Run: node --experimental-strip-types server/crm.check.ts
 import assert from 'node:assert/strict'
 import type { MetaData } from './meta.ts'
-import { applyOps, autoAssign, can, fillDoc, freshDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, sheetTabs, viewDoc } from './crm.ts'
+import { AUTO_RULES, applyOps, autoAssign, can, fillDoc, freshDoc as blankDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, sheetTabs, viewDoc } from './crm.ts'
+
+// Automatic rules start off; the checks below run with every rule switched on.
+const freshDoc = (now?: Date) => {
+  const doc = blankDoc(now)
+  doc.settings.auto = Object.fromEntries(AUTO_RULES.flatMap((g) => g.rules).map((r) => [r.id, true]))
+  return doc
+}
 
 const owner = { name: 'Rushabh', role: 'owner' }
 const mira = { name: 'Mira', role: 'manager' }
@@ -9,6 +16,20 @@ const priya = { name: 'Priya', role: 'sales' }
 const amit = { name: 'Amit', role: 'sales' }
 // 11:00 IST, so the off-hours hold does not apply.
 const now = new Date('2026-12-05T05:30:00Z')
+
+{
+  const plain = blankDoc()
+  applyOps(plain, [{ t: 'call', id: 'X', outcome: 'Messaged' }], owner, now)
+  assert.equal(plain.tasks.length, 0, 'rules are off until switched on')
+  // A stored 'No reply' stage reads as Call 4.
+  assert.equal(fillDoc({ leads: { a: { stage: 'No reply' } } }).leads.a.stage, 'Call 4')
+  // Busy times: only the owner sets them; managers see them, salespeople do not.
+  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '15:00', to: '17:00' } }], mira, now), 'Only the owner can block time.')
+  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '17:00', to: '15:00' } }], owner, now), 'Pick a start time before the end time.')
+  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '15:00', to: '17:00' } }], owner, now), null)
+  assert.equal(viewDoc(plain, mira).slots.length, 1)
+  assert.equal(viewDoc(plain, priya).slots.length, 0)
+}
 
 // Stage moves make the follow-up tasks; a visit asks for its time and adds a confirm call 2 hours before.
 const d = freshDoc(new Date('2026-12-01T00:00:00Z'))
@@ -34,10 +55,10 @@ assert.equal(d.leads.L1.purchase!.amount, 185000)
 assert.ok(d.tasks.filter((t) => t.type !== 'Call' || !/Thank/.test(t.title)).every((t) => t.done), 'a sale closes the open tasks')
 assert.ok(d.tasks.some((t) => /Thank-you/.test(t.title) && t.date === '2026-12-08'))
 
-// No answer walks Call 1 → 2 → 3, then the fourth miss is No reply, with a call task each time.
+// No answer walks Call 1 → 2 → 3, then the fourth miss stays on Call 4 (No reply is not a stage), with a call task each time.
 const c = freshDoc()
 for (let i = 0; i < 4; i++) assert.equal(applyOps(c, [{ t: 'call', id: 'L2', name: 'Om', outcome: 'No answer' }], owner, now), null)
-assert.equal(c.leads.L2.stage, 'No reply')
+assert.equal(c.leads.L2.stage, 'Call 4')
 assert.equal(c.tasks.filter((t) => t.auto === 'noAnswer').length, 3)
 assert.ok(c.tasks.every((t) => t.done))
 assert.ok(c.leads.L2.contactedAt)
@@ -270,14 +291,14 @@ console.log('crm.check: ok')
 }
 console.log('manager team scope ok')
 
-// Call results: No reply moves the stage; Others needs a note and keeps the stage.
+// Call results: No reply and Others keep the stage; Others needs a note.
 const cr = freshDoc(new Date('2026-12-01T00:00:00Z'))
 applyOps(cr, [{ t: 'lead', id: 'R1', name: 'Kiran', patch: { rep: 'Priya', stage: 'Call 2' } }], mira, now)
 assert.equal(applyOps(cr, [{ t: 'call', id: 'R1', name: 'Kiran', outcome: 'Other' }], priya, now), 'Write what happened on the call.')
 assert.equal(applyOps(cr, [{ t: 'call', id: 'R1', name: 'Kiran', outcome: 'Other', note: 'Wrong number' }], priya, now), null)
 assert.equal(cr.leads.R1.stage, 'Call 2')
 assert.equal(applyOps(cr, [{ t: 'call', id: 'R1', name: 'Kiran', outcome: 'No reply' }], priya, now), null)
-assert.equal(cr.leads.R1.stage, 'No reply')
+assert.equal(cr.leads.R1.stage, 'Call 2')
 console.log('call results ok')
 
 // Picking Call 2 on the stage bar logs that call: No answer stays on Call 2 with a task for Call 3.
@@ -288,7 +309,7 @@ assert.equal(pk.leads.P1.stage, 'Call 2')
 assert.equal(applyOps(pk, [{ t: 'call', id: 'P1', name: 'Asha', outcome: 'Other', note: 'Busy', call: 3 }], priya, now), null)
 assert.equal(pk.leads.P1.stage, 'Call 3')
 assert.equal(applyOps(pk, [{ t: 'call', id: 'P1', name: 'Asha', outcome: 'No answer', call: 4 }], priya, now), null)
-assert.equal(pk.leads.P1.stage, 'No reply')
+assert.equal(pk.leads.P1.stage, 'Call 4')
 console.log('stage bar call ok')
 
 // Managers never open Campaigns, even if an old saved setting says they may.

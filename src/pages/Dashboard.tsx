@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
-import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
-import { CAMPAIGNS, LEADS, OPEN_LEAD, periodLabel, TODAY, VISITS, inPeriod, type Period as P } from '../data/store'
+import { CAMPAIGNS, LEADS, OPEN_LEAD, TASKS, periodLabel, TODAY, VISITS, inPeriod, type Period as P } from '../data/store'
+import { DOC } from '../data/db'
 import { presetLeadFilters } from './Leads'
 import { SOURCES, avatar, type Lead, type Role } from '../data/types'
 import { listUsers, SESSION, setMembers, updateUser, type User } from '../data/auth'
@@ -11,11 +11,9 @@ import { barWidth, inr } from '../lib/format'
 
 export default function Dashboard({
   role,
-  setRole,
   go,
 }: {
   role: Role
-  setRole: (r: Role) => void
   go: (r: Route) => void
 }) {
   const [period, setPeriod] = useState<Period>('all')
@@ -56,7 +54,6 @@ export default function Dashboard({
   return (
     <>
       <PageHead title="Dashboard" sub={TODAY}>
-        <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
 
@@ -124,6 +121,8 @@ export default function Dashboard({
           ))}
         </Card>
 
+        <BookingsCard go={go} />
+
         <Card className="flex flex-col gap-3">
           <CardHead title="Where leads came from" aside={periodLabel(period)} />
           {SOURCES.map((name, i) => (
@@ -155,6 +154,81 @@ export default function Dashboard({
         </Card>
       </section>
     </>
+  )
+}
+
+/** Local YYYY-MM-DD for today plus n days. */
+const dayAt = (n: number) => {
+  const d = new Date()
+  d.setDate(d.getDate() + n)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+const DAY_LABEL = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+
+/** The next 7 days of the calendar: booked studio visits and the owner's blocked time. */
+function BookingsCard({ go }: { go: (r: Route) => void }) {
+  const days = Array.from({ length: 7 }, (_, i) => dayAt(i))
+  const visits = TASKS.filter((t) => t.type === 'Studio visit' && !t.done && t.date && days.includes(t.date))
+  const slots = (DOC.slots as { id: string; date: string; from: string; to: string; note: string }[]).filter((x) => days.includes(x.date))
+  const total = visits.length + slots.length
+  return (
+    <Card className="flex flex-col gap-3">
+      <CardHead
+        title="Calendar: next 7 days"
+        aside={
+          <a
+            href="#/calendar"
+            onClick={(e) => {
+              e.preventDefault()
+              go('calendar')
+            }}
+            className="text-[13px] font-semibold"
+          >
+            Open calendar →
+          </a>
+        }
+      />
+      {total === 0 ? <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">Nothing booked or blocked this week.</p> : null}
+      {days.map((d, i) => {
+        const items = [
+          ...slots.filter((x) => x.date === d).map((x) => ({ key: x.id, at: x.from, busy: true, text: `Busy ${x.from}–${x.to}${x.note ? ` · ${x.note}` : ''}`, leadId: '' })),
+          ...visits.filter((t) => t.date === d).map((t) => ({ key: t.id, at: t.at ?? '', busy: false, text: `${t.lead} · with ${t.rep}`, leadId: t.leadId ?? '' })),
+        ].sort((a, b) => a.at.localeCompare(b.at))
+        if (!items.length) return null
+        return (
+          <div key={d} className="flex gap-3.5 border-t border-line-soft py-2.5">
+            <span className="w-[92px] shrink-0 text-[13px] font-semibold">{i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : DAY_LABEL.format(new Date(d + 'T00:00'))}</span>
+            <ul className="m-0 flex min-w-0 flex-1 list-none flex-col gap-1.5 p-0">
+              {items.map((x) => (
+                <li
+                  key={x.key}
+                  className={`flex items-center gap-2 rounded-lg px-2 py-1 text-[13px] ${
+                    x.busy ? 'bg-[repeating-linear-gradient(135deg,#F3EFEC_0_6px,#FBF9F8_6px_12px)] text-ink-soft' : 'bg-[#F4F0FA] text-ink'
+                  }`}
+                >
+                  <span className="w-11 shrink-0 font-semibold tabular-nums">{x.at || '—'}</span>
+                  {x.leadId ? (
+                    <a
+                      href="#/lead"
+                      onClick={(e) => {
+                        e.preventDefault()
+                        OPEN_LEAD.id = x.leadId
+                        go('lead')
+                      }}
+                      className="min-w-0 truncate text-ink no-underline"
+                    >
+                      {x.text}
+                    </a>
+                  ) : (
+                    <span className="min-w-0 truncate">{x.text}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      })}
+    </Card>
   )
 }
 

@@ -9,8 +9,8 @@ import { CallDialog, moveLead, StageDialog, TaskDialog } from '../components/Crm
 import { Modal } from '../components/LeadIO'
 import { SESSION } from '../data/auth'
 import { can, CATEGORIES, DOC, purchasesOf, samePerson, save, useCrm } from '../data/db'
-import { CopilotCard, EstimatesOrdersCard, KeyDatesCard, LtvOccasionsCard, WishlistCard } from '../components/LeadModules'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, scoreOf, aiChecks, waLink } from '../data/store'
+import { CopilotCard, KeyDateRows, WishlistCard } from '../components/LeadModules'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, managerOf, managers, scoreOf, aiChecks, waLink } from '../data/store'
 import { COLLECTIONS, STAGE_COLOR, TEMP_PILL, type Lead, type Stage } from '../data/types'
 
 /** The stages a lead walks through in order. The rest are outcomes, shown apart. */
@@ -24,7 +24,7 @@ const PATH: Stage[] = [
   'Visit scheduled',
   'Purchased',
 ]
-const OUTCOMES: Stage[] = ['No reply', 'Not interested', 'Future contact']
+const OUTCOMES: Stage[] = ['Not interested', 'Future contact']
 
 const SALES = ['Unassigned', ...SALESPEOPLE]
 /** An event as a dropdown choice: name and date, so two events with one name stay apart. */
@@ -335,7 +335,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
             options={[
               { id: 'overview', label: 'Overview' },
               { id: 'profile', label: dupes.length ? `Profile & source (${dupes.length + 1})` : 'Profile & source' },
-              { id: 'quotes', label: 'Wishlist & quotes' },
+              { id: 'quotes', label: 'Occasion & budget' },
               { id: 'activity', label: `Activity (${leadActivity.length + 1})` },
             ]}
           />
@@ -405,11 +405,12 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                 </Card>
               ) : null}
 
-              {L.answers.length ? (
+              {/* Links (profile URLs and the like) live in Profile & source, not here. */}
+              {L.answers.some(([, a]) => !/^https?:\/\//.test(a)) ? (
                 <Card className="flex flex-col gap-2.5">
-                  <CardHead title="Form answers" aside={`${L.answers.length} fields`} />
+                  <CardHead title="Form answers" />
                   <dl className="m-0 grid gap-3 sm:grid-cols-2 text-[13px]">
-                    {L.answers.map(([q, a]) => (
+                    {L.answers.filter(([, a]) => !/^https?:\/\//.test(a)).map(([q, a]) => (
                       <div key={q} className="flex flex-col gap-0.5 rounded-[10px] bg-well p-2.5">
                         <dt className="text-xs text-ink-mute">{q}</dt>
                         <dd className="m-0 break-all font-medium text-ink">{a}</dd>
@@ -465,6 +466,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                       {...act(f, value)}
                     />
                   ))}
+                  <KeyDateRows lead={L} onToast={setToast} editable={!!editable} />
                 </dl>
               </Card>
 
@@ -526,8 +528,6 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                 ) : null}
               </Card>
 
-              <KeyDatesCard lead={L} onToast={setToast} />
-
               <Card className="flex flex-col gap-2">
                 <CardHead title="Repeat customer check" aside={dupes.length ? `${dupes.length + 1} enquiries` : undefined} />
                 {dupes.length ? (
@@ -566,9 +566,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
 
           {tab === 'quotes' ? (
             <>
-              <WishlistCard lead={L} onToast={setToast} />
-              <EstimatesOrdersCard lead={L} onToast={setToast} />
-              <LtvOccasionsCard lead={L} onToast={setToast} />
+              <WishlistCard lead={L} />
             </>
           ) : null}
 
@@ -598,6 +596,10 @@ function LeadView({ L, go }: Props & { L: Lead }) {
         <div className="flex min-w-0 flex-col gap-4">
           <Card className="flex flex-col gap-3">
             <CardHead title="Owner & status" />
+            {/* The salesperson's manager, shown with them. */}
+            <p className="m-0 text-[13px] text-ink-soft">
+              Manager: <strong className="text-ink">{managerOf(L.rep) || (managers().includes(L.rep) ? L.rep : 'No manager')}</strong>
+            </p>
             {can('leads.assign') ? (
               <Select label="Salesperson" value={L.rep} options={[...new Set([...SALES, L.rep])]} onChange={(v) => edit({ rep: v }, `Assigned to ${v}.`)} wide />
             ) : (

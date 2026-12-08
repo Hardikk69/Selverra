@@ -7,7 +7,6 @@ export const STAGES = [
   'Call 4',
   'Visit scheduled',
   'Purchased',
-  'No reply',
   'Not interested',
   'Future contact',
 ] as const
@@ -22,7 +21,6 @@ export const STAGE_COLOR: Record<Stage, string> = {
   'Call 4': '#8E4513',
   'Visit scheduled': '#7E3AF2',
   Purchased: '#15803D',
-  'No reply': '#5B6676',
   'Not interested': '#78716C',
   'Future contact': '#0F8A80',
 }

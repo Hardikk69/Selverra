@@ -1,13 +1,13 @@
 // The showroom queue: today's booked visits to confirm and check in, walk-ins, and the week ahead.
 // What happens after a visit (no-show, left without buying) makes its follow-up call by itself.
 import { useState, type FormEvent } from 'react'
-import { StageDialog } from '../components/CrmDialogs'
+import { BusyNote, StageDialog } from '../components/CrmDialogs'
 import type { Route } from '../components/Shell'
 import { Card, CardHead, PageHead, Pill, Segmented, Toast } from '../components/ui'
 import { SESSION } from '../data/auth'
 import { can, DOC, save, useCrm, type Op } from '../data/db'
 import { LEADS, MEMBERS, OPEN_LEAD, SALESPEOPLE, dayIso, leadBase, phoneKey, waLink } from '../data/store'
-import { COLLECTIONS, type Lead } from '../data/types'
+import type { Lead } from '../data/types'
 
 const BTN = 'min-h-8 cursor-pointer whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink disabled:opacity-50'
 const INPUT = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
@@ -15,6 +15,18 @@ const LABEL = 'flex flex-col gap-1 text-xs font-medium text-ink-mute'
 
 const timeOf = (visitAt: string) =>
   new Date(visitAt).toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' })
+
+/** The WhatsApp visit confirmation, e.g. "… on Tuesday, 8 December at 10:00 AM." */
+const confirmText = (name: string, at: string) => {
+  const d = new Date(at)
+  const day = `${d.toLocaleDateString('en-GB', { weekday: 'long' })}, ${d.toLocaleDateString('en-GB', { day: 'numeric', month: 'long' })}`
+  const time = d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+  return `Hi ${name.split(/\s+/)[0]}, this is Selverra Studio, Sindhubhavan, confirming your visit on ${day} at ${time}.
+
+Please reply YES to confirm your appointment.
+
+We look forward to welcoming you!`
+}
 
 export default function Visits({ go }: { go: (r: Route) => void }) {
   useCrm()
@@ -123,7 +135,7 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
                 className={`${BTN} no-underline`}
                 href={waLink(
                   v.l.phone,
-                  `Hi ${v.l.name.split(/\s+/)[0]}, this is Selverra confirming your visit on ${new Date(v.at).toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'long' })} at ${timeOf(v.at)}. Please reply YES to confirm.`,
+                  confirmText(v.l.name, v.at),
                 )}
                 target="_blank"
                 rel="noreferrer"
@@ -241,22 +253,11 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
               Phone
               <input className={INPUT} type="tel" value={w.phone} onChange={(e) => setW({ ...w, phone: e.target.value })} />
             </label>
-            {!known ? (
-              <>
-                <label className={LABEL}>
-                  Looking at
-                  <select className={INPUT} value={w.collection} onChange={(e) => setW({ ...w, collection: e.target.value })}>
-                    {['—', ...COLLECTIONS].map((c) => (
-                      <option key={c}>{c}</option>
-                    ))}
-                  </select>
-                </label>
-              </>
-            ) : null}
             {mode === 'later' ? (
               <label className={LABEL}>
                 Visit date and time
                 <input type="datetime-local" className={INPUT} required min={`${today}T00:00`} value={w.at} onChange={(e) => setW({ ...w, at: e.target.value })} />
+                <BusyNote at={w.at} />
                 <span className="font-normal">Adds a visit task, and a call to confirm 2 hours before.</span>
               </label>
             ) : null}

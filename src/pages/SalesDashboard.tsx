@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { RoleSwitch } from '../components/Shell'
 import type { Route } from '../components/Shell'
 import { SESSION } from '../data/auth'
 import { Bar, Card, CardHead, PageHead, PeriodChips, Stat, Toast } from '../components/ui'
@@ -13,11 +12,9 @@ const GREETING = HOUR < 12 ? 'Good morning' : HOUR < 17 ? 'Good afternoon' : 'Go
 
 export default function SalesDashboard({
   role,
-  setRole,
   go,
 }: {
   role: Role
-  setRole: (r: Role) => void
   go: (r: Route) => void
 }) {
   const [period, setPeriod] = useState<Period>('all')
@@ -73,7 +70,6 @@ export default function SalesDashboard({
         title={me.role === 'sales' || me.role === 'bdm' ? `${GREETING}, ${me.name.split(' ')[0]}` : GREETING}
         sub={`Here's your day · ${TODAY}`}
       >
-        <RoleSwitch role={role} setRole={setRole} />
         <PeriodChips value={period} onChange={setPeriod} />
       </PageHead>
 

@@ -358,6 +358,7 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
       <td className="px-3 py-3">
         <Pill tone={TEMP_PILL[l.status]}>{l.status}</Pill>
       </td>
+      <td className="px-3 py-3 whitespace-nowrap text-ink-soft">{managerOf(l.rep) || '—'}</td>
       <td
         className={`px-3 py-3 ${l.rep === 'Unassigned' ? 'font-semibold text-bad' : ''}`}
       >
@@ -366,19 +367,11 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
         ) : (
           <span className="flex items-center gap-2 whitespace-nowrap">
             <Avatar initials={initials} bg={bg} />
-            <span className="flex flex-col">
-              {l.rep}
-              {managerOf(l.rep) ? <span className="text-[11px] text-ink-mute">Manager: {managerOf(l.rep)}</span> : null}
-            </span>
+            {l.rep}
           </span>
         )}
       </td>
-      <td className="px-3 py-3 whitespace-nowrap text-ink-soft">{l.received}</td>
-      <td
-        className={`px-5 py-3 ${l.late ? 'font-semibold text-bad' : 'text-ink'}`}
-      >
-        {l.next}
-      </td>
+      <td className="px-5 py-3 whitespace-nowrap text-ink-soft">{l.received}</td>
     </tr>
   )
 })
@@ -544,9 +537,9 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
                 <th scope="col" className="px-3 py-3 font-medium">Collection</th>
                 <th scope="col" className="px-3 py-3 font-medium">Stage</th>
                 <th scope="col" className="px-3 py-3 font-medium">Status</th>
+                <th scope="col" className="px-3 py-3 font-medium">Manager</th>
                 <th scope="col" className="px-3 py-3 font-medium">Salesperson</th>
-                <th scope="col" className="px-3 py-3 font-medium">Received</th>
-                <th scope="col" className="px-5 py-3 font-medium">Next step</th>
+                <th scope="col" className="px-5 py-3 font-medium">Received</th>
               </tr>
             </thead>
             <tbody>

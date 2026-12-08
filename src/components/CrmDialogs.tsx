@@ -1,9 +1,9 @@
 // Dialogs that save CRM edits: a stage move that needs a detail (purchase, visit time, follow-up
 // date), bulk assign and bulk stage change.
 import { useState, type FormEvent, type ReactNode } from 'react'
-import { DOC, OUTCOMES, purchasesOf, save, type Op } from '../data/db'
+import { DOC, OUTCOMES, busyAt, purchasesOf, save, type Op } from '../data/db'
 import { SESSION } from '../data/auth'
-import { LEADS, SALESPEOPLE, dayIso, taskWhen, waLink } from '../data/store'
+import { LEADS, SALESPEOPLE, dayIso, managers, taskWhen, waLink } from '../data/store'
 import { COLLECTIONS, SOURCES, STAGES, type Lead, type Stage, type Task, type TaskType } from '../data/types'
 import { Modal } from './LeadIO'
 import { Segmented } from './ui'
@@ -180,6 +180,7 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
           <label className={LABEL}>
             Visit date and time
             <input type="datetime-local" className={INPUT} required value={visitAt} onChange={(e) => setVisitAt(e.target.value)} />
+            <BusyNote at={visitAt} />
             <span className="font-normal">Adds a visit task, and a call to confirm 2 hours before.</span>
           </label>
         ) : null}
@@ -503,19 +504,29 @@ function RepList({ label, aside, reps, load, on, onPick, multi, unassign }: {
 }
 
 type Outcome = (typeof OUTCOMES)[number]
+
+/** Under a visit time: says when the owner has blocked that time, so the visit can move. */
+export function BusyNote({ at }: { at: string }) {
+  const b = busyAt(at)
+  return b ? (
+    <span role="alert" className="font-normal text-[#9A2A1C]">
+      The owner is busy {b.from}–{b.to}{b.note ? ` (${b.note})` : ''}. Pick another time if the owner should meet them.
+    </span>
+  ) : null
+}
 /** The four results to pick when a call is over: on the lead's call card, the call log and ticking off a call task. */
 export const CALL_RESULTS: Outcome[] = ['Not interested', 'No reply', 'Call later', 'Other']
 /** What each outcome is called on screen. */
 const OUTCOME_LABEL: Partial<Record<Outcome, string>> = { 'Call later': 'Future contact', Other: 'Others' }
 const outcomeName = (o: Outcome) => OUTCOME_LABEL[o] ?? o
 const OUTCOME_NOTE: Record<Outcome, string> = {
-  'No answer': 'Moves to the next call stage and adds a call for tomorrow. The fourth miss is No reply.',
+  'No answer': 'Moves to the next call stage and adds a call for tomorrow. After the fourth miss the lead stays on Call 4.',
   Talked: 'Moves to the next call stage.',
   Messaged: 'A new lead moves to Messaged, with a call task for tomorrow.',
   'Visit booked': 'Adds the visit, and a call to confirm 2 hours before.',
   'Call later': 'Moves to Future contact, with a call task on the day you pick.',
   'Not interested': 'Moves to Not interested and closes the open tasks.',
-  'No reply': 'Moves to No reply: they did not pick up or answer after the calls.',
+  'No reply': 'Saved as the call result: they did not pick up or answer. The stage stays as it is.',
   Other: 'Keeps the stage. Write what happened; it goes in the lead history.',
 }
 
@@ -574,6 +585,7 @@ export function CallOutcomeForm({
         <label className={LABEL}>
           Visit date and time
           <input type="datetime-local" className={INPUT} required value={visitAt} onChange={(e) => setVisitAt(e.target.value)} />
+          <BusyNote at={visitAt} />
         </label>
       ) : null}
       {outcome === 'Call later' ? (
@@ -648,7 +660,8 @@ export function CallDialog({
 }
 
 /** What a hand-made task can be. Visits and future contacts come from the lead's stage, not from here. */
-export const TASK_TYPES: TaskType[] = ['Call', 'Message', 'Follow-up']
+/** 'Other' is any task the creator describes in their own words. */
+export const TASK_TYPES: TaskType[] = ['Call', 'Message', 'Follow-up', 'Other']
 
 /** The next round hour from now, as HH:MM: a sensible default due time. */
 const nextHour = () => `${String(Math.min(new Date().getHours() + 1, 23)).padStart(2, '0')}:00`
@@ -692,8 +705,8 @@ export function TaskDialog({
   const submit = (e: FormEvent) => {
     e.preventDefault()
     const l = lead ?? LEADS.find((x) => x.name === f.lead.trim())
-    const title = f.title.trim() || (l ? `${f.type}: ${l.name}` : '')
-    if (!title) return setErr('Say what needs doing.')
+    const title = f.title.trim() || (l && f.type !== 'Other' ? `${f.type}: ${l.name}` : '')
+    if (!title) return setErr(f.type === 'Other' ? 'Write what the task is.' : 'Say what needs doing.')
     const next: Task = {
       ...(task ?? { id: `t${Date.now().toString(36)}`, done: false, due: 'today', time: '' }),
       type: f.type,
@@ -725,7 +738,8 @@ export function TaskDialog({
             autoFocus
             value={f.title}
             onChange={(e) => setF({ ...f, title: e.target.value })}
-            placeholder={f.lead ? `${f.type}: ${f.lead}` : 'e.g. Call back about the bridal set price'}
+            required={f.type === 'Other'}
+            placeholder={f.type === 'Other' ? 'e.g. Collect the ring for resizing, send the invoice' : f.lead ? `${f.type}: ${f.lead}` : 'e.g. Call back about the bridal set price'}
           />
         </label>
         <label className={`${LABEL} col-span-2`}>
@@ -755,7 +769,8 @@ export function TaskDialog({
         <label className={LABEL}>
           For
           <select className={INPUT} value={f.rep} disabled={!assign} onChange={(e) => setF({ ...f, rep: e.target.value })}>
-            {[...new Set([me, f.rep, ...SALESPEOPLE])].map((s) => (
+            {/* The owner can also give a task to a manager. */}
+            {[...new Set([me, f.rep, ...(SESSION.user!.role === 'owner' ? managers() : []), ...SALESPEOPLE])].map((s) => (
               <option key={s} value={s}>
                 {s === me ? `${s} (me)` : s}
               </option>

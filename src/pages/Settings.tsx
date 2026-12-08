@@ -4,12 +4,12 @@ import { SETTINGS_TAB, type Route } from '../components/Shell'
 import { SESSION } from '../data/auth'
 import { getTeams, useCrmStore } from '../data/crm'
 import { can, DEFAULT_ACCESS, DOC, save } from '../data/db'
-import { Collections, Connections, LeadAssignment, PipelineStages, SaveBar } from './SettingsTabs'
+import { AutoFollowUps, Collections, Connections, LeadAssignment, PipelineStages, SaveBar } from './SettingsTabs'
 
 const SyncData = lazy(() => import('./SyncData'))
 const Teams = lazy(() => import('./Teams'))
 
-type Tab = 'access' | 'team' | 'stages' | 'assignment' | 'collections' | 'connections' | 'sync'
+type Tab = 'access' | 'team' | 'stages' | 'assignment' | 'automation' | 'collections' | 'connections' | 'sync'
 
 /** One switchable action inside a page section. */
 type Action = { id: string; label: string; hint: string; on: boolean }
@@ -219,6 +219,7 @@ export default function Settings(_: { go: (r: Route) => void }) {
   const role = SESSION.user!.role
   const staff = role === 'owner' || role === 'manager'
   const syncOk = role === 'owner' || can('sync.open') === true
+  const rulesOk = staff || can('tasks.rules') === true
   const [group, setGroup] = useState(() => teams[2]?.id ?? teams[0]?.id ?? 'sales')
   const active = teams.find((g) => g.id === group) ?? teams[0]
   const [sections, setSections] = useState(() => sectionsFor(active.id, active.baseRole))
@@ -239,6 +240,7 @@ export default function Settings(_: { go: (r: Route) => void }) {
           ...(staff ? [{ id: 'team' as Tab, label: 'Team' }] : []),
           { id: 'stages' as Tab, label: 'Pipeline stages' },
           { id: 'assignment' as Tab, label: 'Lead assignment' },
+          ...(rulesOk ? [{ id: 'automation' as Tab, label: 'Automatic follow-ups' }] : []),
           { id: 'collections' as Tab, label: 'Collections' },
           { id: 'connections' as Tab, label: 'Connections' },
           ...(syncOk ? [{ id: 'sync' as Tab, label: 'Sync Data' }] : []),
@@ -324,6 +326,7 @@ export default function Settings(_: { go: (r: Route) => void }) {
 
       {tab === 'stages' ? <PipelineStages /> : null}
       {tab === 'assignment' ? <LeadAssignment /> : null}
+      {tab === 'automation' && rulesOk ? <AutoFollowUps /> : null}
       {tab === 'collections' ? <Collections /> : null}
       {tab === 'connections' ? <Connections onOpenSync={() => setTab('sync')} /> : null}
       <Suspense fallback={<p className="m-0 text-sm text-ink-mute">Loading…</p>}>

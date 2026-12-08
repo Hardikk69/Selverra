@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react'
 import { Avatar, Card, Pill, Toast } from '../components/ui'
-import { DOC, save as saveDoc, useCrm } from '../data/db'
+import { AUTO_RULES, DOC, save as saveDoc, useCrm } from '../data/db'
 import { getAllCollections, getCollectionSettings, getTeams, saveCollections, savePipeline } from '../data/crm'
 import { LEADS, SALESPEOPLE, SYNC, dayIso } from '../data/store'
 import { STAGES, avatar, STAGE_COLOR, type Stage } from '../data/types'
@@ -76,7 +76,7 @@ const KIND_PILL: Record<StageKind, string> = {
   Parked: 'bg-[#DDF3F1] text-[#0F5F58]',
 }
 const KIND_OF = (s: Stage): StageKind =>
-  s === 'Purchased' ? 'Won' : s === 'No reply' || s === 'Not interested' ? 'Closed' : s === 'Future contact' ? 'Parked' : 'Working'
+  s === 'Purchased' ? 'Won' : s === 'Not interested' ? 'Closed' : s === 'Future contact' ? 'Parked' : 'Working'
 const FOLLOW_UP: Partial<Record<Stage, string>> = {
   'New lead': 'Within 15 minutes',
   Messaged: 'Next day',
@@ -529,5 +529,58 @@ export function Connections({ onOpenSync }: { onOpenSync: () => void }) {
         Only owners can connect or disconnect accounts. Disconnecting stops new data coming in. Nothing already in the CRM is deleted.
       </p>
     </div>
+  )
+}
+
+/** Settings → Automatic follow-ups: tasks the CRM makes when a lead's stage changes. Every rule starts off. */
+export function AutoFollowUps() {
+  useCrm()
+  const [toast, setToast] = useState<string | null>(null)
+  const auto = DOC.settings.auto
+  const rules = AUTO_RULES.flatMap((g) => g.rules)
+  const on = rules.filter((r) => auto[r.id] === true).length
+  return (
+    <Card className="flex flex-col gap-1">
+      <div className="pb-2">
+        <h2 className="m-0 text-base font-semibold">Automatic follow-ups</h2>
+        <p className="mt-0.5 mb-0 text-[13px] text-ink-mute">
+          Tasks the CRM makes when a lead's stage changes · {on} of {rules.length} on. Each rule stays off until you switch it on.
+        </p>
+      </div>
+      <div className="grid gap-x-8 border-t border-line-soft md:grid-cols-2">
+        {AUTO_RULES.map((g) => (
+          <section key={g.group} className="flex flex-col py-2">
+            <h3 className="m-0 py-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase">{g.group}</h3>
+            {g.rules.map((r) => {
+              const isOn = auto[r.id] === true
+              return (
+                <label key={r.id} className="flex cursor-pointer items-center gap-3 py-2">
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className={`text-[13px] font-semibold ${isOn ? 'text-ink' : 'text-ink-mute'}`}>{r.title}</span>
+                    <span className="text-xs text-ink-soft">{r.sub}</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={isOn}
+                    onChange={() => {
+                      const err = saveDoc([{ t: 'settings', patch: { auto: { [r.id]: !isOn } } }])
+                      if (err) setToast(err)
+                    }}
+                    className="peer sr-only"
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`flex h-5 w-9 shrink-0 items-center rounded-full p-0.5 transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-plum/30 ${isOn ? 'bg-plum' : 'bg-[#D8D2CE]'}`}
+                  >
+                    <span className={`h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${isOn ? 'translate-x-4' : 'translate-x-0'}`} />
+                  </span>
+                </label>
+              )
+            })}
+          </section>
+        ))}
+      </div>
+      {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
+    </Card>
   )
 }

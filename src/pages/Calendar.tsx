@@ -3,7 +3,7 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import { Card, Collapsible, DayInput, PageHead, Segmented, Select, Toast } from '../components/ui'
 import { SESSION } from '../data/auth'
-import { useCrm } from '../data/db'
+import { DOC, save, useCrm } from '../data/db'
 import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, saveTasks, taskWhen } from '../data/store'
 import { STAGES, TASK_CHIP, type Task, type TaskType } from '../data/types'
 
@@ -63,6 +63,18 @@ const DAY_FULL_FMT = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'n
 const WEEK_FMT = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'long' })
 const DAY_FMT = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric' })
 const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
+const DATES = ['All time', 'Today', 'This week', 'This month', 'Custom range']
+
+/** The from and to days (YYYY-MM-DD, '' = open) a Date choice covers. */
+function rangeOf(date: string, from: string, to: string): [string, string] {
+  if (date === 'Today') return [iso(TODAY), iso(TODAY)]
+  if (date === 'This week') return [iso(weekStart(TODAY)), iso(addDays(weekStart(TODAY), 6))]
+  if (date === 'This month') return [iso(new Date(TODAY.getFullYear(), TODAY.getMonth(), 1)), iso(new Date(TODAY.getFullYear(), TODAY.getMonth() + 1, 0))]
+  if (date === 'Custom range') return [from, to]
+  return ['', '']
+}
+
+type Slot = { id: string; date: string; from: string; to: string; note: string }
 
 export default function Calendar({ go }: { go: (r: Route) => void }) {
   // Rebuilt on every CRM change, so leads added this session count and filter too.
@@ -84,12 +96,26 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
   const [view, setView] = useState<'month' | 'week' | 'day'>('month')
   const [cursor, setCursor] = useState(TODAY)
   const [selected, setSelected] = useState(iso(TODAY))
-  const [f, setF] = useState({ show: 'Everything', stage: 'All', status: 'All', rep: 'All', from: '', to: '' })
+  const [f, setF] = useState({ show: 'Everything', stage: 'All', status: 'All', rep: 'All', date: 'All time', from: '', to: '' })
+  const [lo, hi] = rangeOf(f.date, f.from, f.to)
   // "Show" narrows the calendar to one kind of item; everything else is switched off.
   const off: Record<string, boolean> = f.show === 'Everything' ? {} : Object.fromEntries(LAYERS.filter((l) => l.label !== f.show).map((l) => [l.id, true]))
   // Owner or manager changing a task on the selected day: its title, date and time.
   const [editing, setEditing] = useState<{ id: string; title: string; date: string; at: string } | null>(null)
   const boss = SESSION.user?.role === 'owner' || SESSION.user?.role === 'manager'
+  const owner = SESSION.user?.role === 'owner'
+  // The owner's busy times: the owner sets them, managers see them to book client visits around them.
+  const slots = DOC.slots as Slot[]
+  const [blocking, setBlocking] = useState<Slot | null>(null)
+  const slotsOn = (key: string) => slots.filter((x) => x.date === key).sort((a, b) => a.from.localeCompare(b.from))
+  const saveSlot = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!blocking) return
+    const err = save([{ t: 'slot', slot: blocking }])
+    if (err) return setToast(err)
+    setBlocking(null)
+    setToast(`Reserved ${blocking.from}–${blocking.to}. Managers see it on their calendar.`)
+  }
   const [over, setOver] = useState<string | null>(null)
 
   const set = (k: keyof typeof f) => (v: string) => setF((p) => ({ ...p, [k]: v }))
@@ -106,13 +132,13 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
       // stacked onto today's agenda.
       if (t.due === 'overdue') return false
       if (hidden.has(t.type)) return false
-      if ((f.from && dateOf(t) < f.from) || (f.to && dateOf(t) > f.to)) return false
+      if ((lo && dateOf(t) < lo) || (hi && dateOf(t) > hi)) return false
       if (f.rep !== 'All' && t.rep !== f.rep) return false
       const l = byLead(t)
       if (!l) return true
       return (f.stage === 'All' || l.stage === f.stage) && (f.status === 'All' || l.status === f.status)
     })
-  }, [f, v])
+  }, [f, lo, hi, v])
 
   /** Day key to that day's tasks, clock-ordered. */
   const byDay = useMemo(() => {
@@ -235,24 +261,29 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
           <Select label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
           <Select label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
           <Select label="Salesperson" value={f.rep} options={['All', 'Unassigned', ...SALESPEOPLE]} onChange={set('rep')} />
+          <Select label="Date" value={f.date} options={DATES} onChange={set('date')} />
           {/* Custom date range: picking a start jumps there. */}
-          <div className="w-40">
-            <DayInput
-              label="From"
-              value={f.from}
-              max={f.to}
-              onChange={(d) => {
-                set('from')(d)
-                if (d) {
-                  setCursor(new Date(`${d}T00:00:00`))
-                  setSelected(d)
-                }
-              }}
-            />
-          </div>
-          <div className="w-40">
-            <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
-          </div>
+          {f.date === 'Custom range' ? (
+            <>
+              <div className="w-40">
+                <DayInput
+                  label="From"
+                  value={f.from}
+                  max={f.to}
+                  onChange={(d) => {
+                    set('from')(d)
+                    if (d) {
+                      setCursor(new Date(`${d}T00:00:00`))
+                      setSelected(d)
+                    }
+                  }}
+                />
+              </div>
+              <div className="w-40">
+                <DayInput label="To" value={f.to} min={f.from} onChange={set('to')} />
+              </div>
+            </>
+          ) : null}
         </div>
       </Collapsible>
 
@@ -326,6 +357,15 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
                       ) : null}
                     </span>
 
+                    {slotsOn(key).map((x) => (
+                      <span
+                        key={x.id}
+                        title={`Owner busy ${x.from}–${x.to}${x.note ? ` · ${x.note}` : ''}`}
+                        className="block truncate rounded border border-dashed border-[#B8AEA9] bg-[repeating-linear-gradient(135deg,#F3F0EE_0_4px,#E9E4E1_4px_8px)] px-1 py-0.5 text-[10px] font-semibold text-ink-soft"
+                      >
+                        Busy {x.from}–{x.to}
+                      </span>
+                    ))}
                     {shown.map((t) => (
                       <span
                         key={t.id}
@@ -368,7 +408,77 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
           </header>
 
           <div className="no-bar min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          {agenda.length === 0 ? (
+          {slotsOn(selected).map((x) => (
+            <article key={x.id} className="flex items-start border-t border-line-soft py-2.5">
+              <span className="w-[66px] shrink-0 pt-0.5 pr-3 text-[11px] font-semibold text-ink-soft">{x.from}</span>
+              <div className="flex min-w-0 flex-col gap-1 border-l border-dashed border-[#B8AEA9] pl-3">
+                <span className="w-fit rounded bg-[#EFEEED] px-1.5 py-0.5 text-[10px] font-semibold text-[#52504D]">Owner busy</span>
+                <span className="text-[13px] font-semibold text-ink">
+                  {x.from}–{x.to}
+                  {x.note ? ` · ${x.note}` : ''}
+                </span>
+                {owner ? (
+                  <span className="flex gap-3 text-[11px] font-semibold">
+                    <button type="button" onClick={() => setBlocking(x)} className="cursor-pointer border-0 bg-transparent p-0 text-plum underline">
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setToast(save([{ t: 'unslot', id: x.id }]) ?? 'Time freed.')}
+                      className="cursor-pointer border-0 bg-transparent p-0 text-bad underline"
+                    >
+                      Free this time
+                    </button>
+                  </span>
+                ) : (
+                  <span className="text-[11px] text-ink-mute">Book client visits for the owner outside this time.</span>
+                )}
+              </div>
+            </article>
+          ))}
+          {owner && blocking ? (
+            <form onSubmit={saveSlot} className="flex flex-wrap items-end gap-1.5 border-t border-line-soft py-3">
+              <span className="w-full text-xs font-semibold text-ink">Reserve my time slot · only managers see it</span>
+              <input
+                type="date"
+                aria-label="Date"
+                required
+                value={blocking.date}
+                onChange={(e) => setBlocking({ ...blocking, date: e.target.value })}
+                className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
+              />
+              <input
+                type="time"
+                aria-label="From"
+                required
+                value={blocking.from}
+                onChange={(e) => setBlocking({ ...blocking, from: e.target.value })}
+                className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
+              />
+              <input
+                type="time"
+                aria-label="To"
+                required
+                value={blocking.to}
+                onChange={(e) => setBlocking({ ...blocking, to: e.target.value })}
+                className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
+              />
+              <input
+                aria-label="Note"
+                placeholder="Note (optional)"
+                value={blocking.note}
+                onChange={(e) => setBlocking({ ...blocking, note: e.target.value })}
+                className="min-h-8 w-full rounded-lg border border-line bg-surface px-2 text-xs"
+              />
+              <button type="submit" className="min-h-8 cursor-pointer rounded-lg border-0 bg-ink px-3 text-xs font-semibold text-white">
+                Save
+              </button>
+              <button type="button" onClick={() => setBlocking(null)} className="min-h-8 cursor-pointer rounded-lg border border-line bg-surface px-3 text-xs">
+                Cancel
+              </button>
+            </form>
+          ) : null}
+          {agenda.length === 0 && !slotsOn(selected).length ? (
             <p className="m-0 border-t border-line-soft py-4 text-xs text-ink-mute">
               Nothing booked on this day
             </p>
@@ -472,6 +582,15 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
           )}
           </div>
 
+          {owner && !blocking ? (
+            <button
+              type="button"
+              onClick={() => setBlocking({ id: `s${Date.now().toString(36)}`, date: selected, from: '15:00', to: '17:00', note: '' })}
+              className="shrink-0 cursor-pointer border-0 border-t border-line-soft bg-transparent py-3 text-center text-xs font-semibold text-ink-soft"
+            >
+              Reserve a time slot on this day
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={() => go('tasks')}

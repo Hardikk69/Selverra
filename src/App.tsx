@@ -54,8 +54,8 @@ const routeFromHash = (): Route => {
 
 export default function App() {
   const [route, setRoute] = useState<Route>(routeFromHash)
-  // The signed-in role. Only the owner can change it, through the dashboards' "Preview as" switch.
-  const [role, setRole] = useState<Role>(SESSION.user!.role)
+  // The signed-in role.
+  const role: Role = SESSION.user!.role
   // Every CRM save or refresh re-renders the app: pages read the shared arrays in data/store.ts.
   useCrm()
 
@@ -109,10 +109,10 @@ export default function App() {
       case 'collections':
         return <Collections go={go} />
       default:
-        if (role === 'bdm') return <BdmDashboard role={role} setRole={setRole} go={go} />
-        if (role === 'sales') return <SalesDashboard role={role} setRole={setRole} go={go} />
-        if (role === 'manager') return <ManagerDashboard role={role} setRole={setRole} go={go} />
-        return <Dashboard role={role} setRole={setRole} go={go} />
+        if (role === 'bdm') return <BdmDashboard go={go} />
+        if (role === 'sales') return <SalesDashboard role={role} go={go} />
+        if (role === 'manager') return <ManagerDashboard go={go} />
+        return <Dashboard role={role} go={go} />
     }
   }
 

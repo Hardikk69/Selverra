@@ -38,7 +38,6 @@ const TEMPLATES = [
 const PRESETS: { id: string; label: string; stages?: string; temps?: string; quiet?: number }[] = [
   { id: 'all', label: 'Everyone' },
   { id: 'quiet', label: 'Gone quiet 30d+', quiet: 30, stages: STAGES.filter((s) => s !== 'Purchased' && s !== 'Not interested').join(',') },
-  { id: 'noreply', label: 'No reply', stages: 'No reply' },
   { id: 'cold', label: 'Cold', temps: 'Cold' },
   { id: 'future', label: 'Future contact', stages: 'Future contact' },
   { id: 'buyers', label: 'Past buyers', stages: 'Purchased' },

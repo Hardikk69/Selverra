@@ -2,12 +2,12 @@
 // A BDM's data already arrives scoped by the server (their own leads + every HNI lead, and those leads'
 // tasks); the owner previewing as BDM gets the same view by filtering here.
 import { useState } from 'react'
-import { RoleSwitch, type Route } from '../components/Shell'
+import type { Route } from '../components/Shell'
 import { Card, CardHead, PageHead, Stat, Toast } from '../components/ui'
 import { SESSION } from '../data/auth'
 import { DOC, purchasesOf, useCrm } from '../data/db'
 import { LEADS, OPEN_EVENT, OPEN_LEAD, TASKS, TODAY, VISITS, dayIso, saveTasks } from '../data/store'
-import { STAGE_COLOR, TASK_CHIP, type Lead, type Role, type Task } from '../data/types'
+import { STAGE_COLOR, TASK_CHIP, type Lead, type Task } from '../data/types'
 import { inr } from '../lib/format'
 import { eventTotals, type Ev } from '../data/events'
 
@@ -16,7 +16,7 @@ const GREETING = HOUR < 12 ? 'Good morning' : HOUR < 17 ? 'Good afternoon' : 'Go
 const isHni = (l: Lead) => l.category === 'HNI' || l.category === 'Ultra HNI'
 const CATS = ['Ultra HNI', 'HNI', 'Regular'] as const
 
-export default function BdmDashboard({ role, setRole, go }: { role: Role; setRole: (r: Role) => void; go: (r: Route) => void }) {
+export default function BdmDashboard({ go }: { go: (r: Route) => void }) {
   useCrm()
   const [toast, setToast] = useState<string | null>(null)
   const me = SESSION.user!
@@ -68,7 +68,6 @@ export default function BdmDashboard({ role, setRole, go }: { role: Role; setRol
   return (
     <>
       <PageHead title={preview ? GREETING : `${GREETING}, ${me.name.split(' ')[0]}`} sub={`HNI pipeline and events · ${TODAY}`}>
-        <RoleSwitch role={role} setRole={setRole} />
       </PageHead>
 
       <section aria-label="HNI numbers" className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]">
