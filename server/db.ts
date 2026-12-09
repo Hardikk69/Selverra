@@ -335,12 +335,33 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
     out.social = out.social.map(({ key: _k, ...s }: Row) => s)
     return out
   }
+  /**
+   * The cron saves a pull every 10 minutes. Each part's hash (in settings 'meta.sums') says whether it changed,
+   * so an unchanged part is neither read back nor written, and an unchanged pull bumps no version: Supabase
+   * egress. Insights (spend, clicks: campaigns, adsets, ads, daily) change on nearly every pull while ads run,
+   * and each save sends every open tab a fresh copy, so they alone are saved at most every INSIGHTS_MS.
+   * New leads, DMs and forms save at once, and carry any newer insights with them.
+   */
+  const INSIGHTS_MS = 3600e3
+  const LIVE = new Set(['leads', 'social', 'forms'])
   async function writeMeta(m: Row) {
-    const rest = Object.fromEntries(Object.entries(m).filter(([k]) => !META[k]))
-    await Promise.all([
-      writeSettings('meta_pull.', rest),
-      ...Object.entries(META).map(([k, s]) => writeTable(s, k === 'social' ? arr(m.social).map((x) => ({ ...x, key: `${x.source}|${x.id}` })) : arr(m[k]))),
-    ])
+    const { socialSince, ...pull } = m
+    const rest = Object.fromEntries(Object.entries(pull).filter(([k]) => !META[k]))
+    const parts: [string, unknown, () => Promise<void>][] = [
+      ['rest', rest, () => writeSettings('meta_pull.', rest)],
+      ...Object.entries(META).map(([k, s]): [string, unknown, () => Promise<void>] => {
+        const rows = k === 'social' ? arr(m.social).map((x) => ({ ...x, key: `${x.source}|${x.id}` })) : arr(m[k])
+        // Only the chats that changed (server/meta.ts fetchMeta): added or updated, none removed, nothing read back.
+        if (k === 'social' && socialSince) return [k, rows, () => db.upsert(s.table, rows.map((r, i) => toDb(s, r, i)), col(s, s.key))]
+        return [k, rows, () => writeTable(s, rows)]
+      }),
+    ]
+    const was: Row = (await db.select('settings', `&key=eq.meta.sums`))[0]?.value ?? {}
+    const sums: Row = Object.fromEntries(await Promise.all(parts.map(async ([k, v]) => [k, await sha(stable(v))])))
+    const changed = parts.filter(([k]) => sums[k] !== was[k])
+    if (!changed.length || (!changed.some(([k]) => LIVE.has(k)) && Date.now() - (was.at ?? 0) < INSIGHTS_MS)) return
+    await Promise.all(changed.map(([, , save]) => save()))
+    await db.upsert('settings', [{ key: 'meta.sums', value: { ...sums, at: Date.now() } }], 'key')
   }
 
   const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, '0')).join('')
@@ -349,8 +370,11 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
   const live = (r?: Row) => (r && Date.parse(r.expires_at) > Date.now() ? r : null)
   const eq = (v: string) => `eq.${encodeURIComponent(v)}`
 
-  /** Keys whose save changes what someone sees: a save that wrote anything bumps the data version. */
-  const DATA = new Set(['users', 'crm', 'meta', 'lead_numbers', 'scores'])
+  /**
+   * Keys whose save changes what someone sees: a save that wrote anything bumps that kind's version
+   * (settings 'rev.<kind>'), so open tabs fetch again only the answers built from it (server/api.ts).
+   */
+  const DATA: Record<string, string> = { users: 'users', crm: 'crm', lead_numbers: 'crm', meta: 'meta', scores: 'scores' }
 
   async function write(key: string, value: string, opts?: { expirationTtl?: number }) {
     const v = JSON.parse(value)
@@ -380,13 +404,15 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
         return r && { uid: r.user_id, ver: r.ver }
       }
       if (key.startsWith('fail:')) return live((await db.select('login_failures', `&email=${eq(key.slice(5))}`))[0])?.count ?? null
+      // Every kind's data version in one small read: { crm, users, meta, scores }.
+      if (key === 'rev') return Object.fromEntries((await db.select('settings', `&key=like.rev.*`)).map((r) => [r.key.slice(4), r.value]))
       return (await db.select('settings', `&key=${eq(key)}`))[0]?.value ?? null
     },
     async put(key, value, opts) {
       const before = db.writes()
       await write(key, value, opts)
-      // A new data version, so open tabs know to fetch again (dataVersion, server/worker.ts).
-      if (DATA.has(key) && db.writes() !== before) await db.upsert('settings', [{ key: 'rev', value: crypto.randomUUID() }], 'key')
+      // A new data version, so open tabs know to fetch again (etagOf, server/api.ts).
+      if (DATA[key] && db.writes() !== before) await db.upsert('settings', [{ key: 'rev.' + DATA[key], value: crypto.randomUUID() }], 'key')
     },
     async delete(key) {
       if (key.startsWith('session:')) await db.remove('sessions', `token_hash=${eq(await sha(key.slice(8)))}`)

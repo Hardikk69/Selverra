@@ -4,7 +4,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { fetchMeta, keepLost, type MetaData as Pull } from './server/meta.ts'
 import { checkNew, type Saved } from './server/score.ts'
 import { runCopilot } from './server/copilot.ts'
-import { handleAuth, loadAccounts, sessionUser, type AuthEnv, type PublicUser } from './server/auth.ts'
+import { handleAuth, sessionUser, type AuthEnv, type PublicUser } from './server/auth.ts'
 import { scopeScores } from './server/scope.ts'
 import { handleCrm, loadDoc, scopeFor } from './server/crm.ts'
 import { supabaseStore } from './server/db.ts'
@@ -138,7 +138,7 @@ export default defineConfig(async ({ mode }) => {
     r.on('data', (c) => void (raw += String(c)))
     r.on('end', () => void (async () => {
       const body = r.method === 'GET' || r.method === 'HEAD' ? undefined : raw
-      const out = await handleCrm(new Request(`http://localhost${r.url}`, { method: r.method, body }), userOf(req), authEnv.store, async () => last, () => loadAccounts(authEnv.store))
+      const out = await handleCrm(new Request(`http://localhost${r.url}`, { method: r.method, body }), userOf(req), authEnv.store)
       res.statusCode = out?.status ?? 404
       res.setHeader('Content-Type', 'application/json')
       res.end(out ? await out.text() : '{"error":"Not found"}')

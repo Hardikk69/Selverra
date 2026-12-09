@@ -108,16 +108,16 @@ assert.deepEqual(await store().get('crm', 'json'), JSON.parse(JSON.stringify(d2)
 
 // A save that changes nothing writes nothing: the version stays, so open tabs keep getting 304.
 const rev = await store().get('rev', 'json')
-assert.ok(rev)
+assert.ok(rev.crm)
 const s3 = store()
 const d3 = await s3.get('crm', 'json')
 writes.length = 0
 await s3.put('crm', JSON.stringify(d3))
 assert.deepEqual(writes, [])
-assert.equal(await store().get('rev', 'json'), rev)
+assert.deepEqual(await store().get('rev', 'json'), rev)
 // Sessions are not data anyone sees: no new version.
 await store().put('session:abc', JSON.stringify({ uid: 'u1', ver: 1 }), { expirationTtl: 60 })
-assert.equal(await store().get('rev', 'json'), rev)
+assert.deepEqual(await store().get('rev', 'json'), rev)
 
 // A deleted task and event go from their tables; the event's expenses with it.
 d2.tasks = d2.tasks.filter((t) => t.id !== 'T2')
@@ -143,6 +143,29 @@ const meta = {
 await s1.put('meta', JSON.stringify(meta))
 assert.deepEqual(await store().get('meta', 'json'), meta)
 assert.equal(tables.meta_conversations[0].key, 'Facebook Messenger|t_1')
+// The same pull again reads no table back, writes nothing and keeps the version: open tabs get 304s.
+const metaRev = (await store().get('rev', 'json')).meta
+assert.ok(metaRev)
+writes.length = 0
+await store().put('meta', JSON.stringify(meta))
+assert.deepEqual(writes, [])
+// Only spend changed, inside the hour: not saved yet.
+const spent = { ...meta, campaigns: [{ ...meta.campaigns[0], insights: { data: [{ spend: '10' }] } }] }
+await store().put('meta', JSON.stringify(spent))
+assert.deepEqual(writes, [])
+// A new lead saves at once, with the newer spend; the version moves on.
+const more = { ...spent, leads: [...meta.leads, { id: 'M2', created_time: at, field_data: [], campaign_name: 'Q' }] }
+await store().put('meta', JSON.stringify(more))
+assert.deepEqual(writes.sort(), ['POST meta_campaigns', 'POST meta_leads', 'POST settings', 'POST settings'])
+assert.deepEqual(await store().get('meta', 'json'), more)
+assert.notEqual((await store().get('rev', 'json')).meta, metaRev)
+// A pull of only the chats that changed adds them and keeps the rest; socialSince is not saved.
+const dm = { id: 't_2', name: 'Asha', source: 'Facebook Messenger', created_time: at, link: '', thread: [{ me: false, text: 'Price?', at }] }
+writes.length = 0
+await store().put('meta', JSON.stringify({ ...more, social: [dm], socialSince: at }))
+assert.ok(!writes.includes('DELETE meta_conversations'))
+assert.deepEqual((await store().get('meta', 'json')).social.map((s: { id: string }) => s.id).sort(), ['t_1', 't_2'])
+assert.equal((await store().get('meta', 'json')).socialSince, undefined)
 assert.equal(await store().get('meta.hook', 'json'), null)
 await s1.put('meta.hook', '123')
 assert.equal(await store().get('meta.hook', 'json'), 123)

@@ -33,25 +33,43 @@ const authOf = (env: Env, store: Store) => ({ store, ADMIN_EMAIL: env.ADMIN_EMAI
 
 /** The app polls these every 15-60 s: they answer with an ETag, and 304 when nothing was saved since. */
 const POLLED = ['/api/crm', '/api/meta', '/api/score']
-/** Every save of data bumps 'rev' (server/db.ts): the same rev and user means the same answer. */
-const etagOf = async (store: Store, user: PublicUser) => `"${(await store.get('rev', 'json')) ?? 0}-${user.id}"`
+type Revs = Record<string, string>
+/**
+ * The kinds of data each polled answer is built from (server/db.ts bumps 'rev.<kind>' on each save), so a
+ * Meta pull does not refetch the CRM, nor a CRM edit the owner's Meta. Others' answers are scoped by lead
+ * assignments, so theirs also follow 'crm'.
+ */
+const kindsOf = (path: string, user: PublicUser) => {
+  const own = user.role === 'owner'
+  if (path === '/api/crm') return ['crm', 'users']
+  if (path === '/api/meta') return own ? ['meta', 'users'] : ['meta', 'users', 'crm']
+  return own ? ['scores', 'users'] : ['scores', 'users', 'meta', 'crm']
+}
+/** "<user id>/<kind>=<version>/...": the ETag names its kinds, so the Worker can check it with no session. */
+const tagOf = (uid: string, kinds: string[], revs: Revs) => `"${[uid, ...kinds.map((k) => `${k}=${revs[k] ?? 0}`)].join('/')}"`
 const CACHE = 'private, no-cache'
 /** Supabase's gateway compresses answers and so weakens the ETag (W/"..."): the browser sends that back. */
-const matches = (sent: string | null, etag: string) => !!sent && sent.replace(/^W\//, '') === etag
+const strong = (sent: string | null) => sent?.replace(/^W\//, '') ?? ''
 
 /**
- * A poll whose copy is still current: 304, after reading only the session and 'rev'. Null otherwise.
+ * A poll whose copy is still current: 304, after one small read of the versions. Null otherwise.
+ * No session lookup: a 304 sends no data, and a signed-out tab's next real answer is a 401.
  * Cheap enough for the Cloudflare Worker's 10 ms, so most polls never reach the Edge Function.
  */
 export async function notModified(req: Request, env: Env): Promise<Response | null> {
-  const sent = req.headers.get('If-None-Match')
+  const sent = strong(req.headers.get('If-None-Match'))
   if (!sent || req.method !== 'GET' || !POLLED.includes(new URL(req.url).pathname)) return null
-  const store = storeOf(env)
-  const user = await sessionUser(req, authOf(env, store))
-  if (!user) return null
-  const etag = await etagOf(store, user)
-  return matches(sent, etag) ? new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': CACHE } }) : null
+  const [uid, ...parts] = sent.slice(1, -1).split('/')
+  if (!uid || !parts.length) return null
+  const etag = tagOf(uid, parts.map((p) => p.split('=')[0]), (await storeOf(env).get('rev', 'json')) ?? {})
+  return etag === sent ? new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': CACHE } }) : null
 }
+
+/**
+ * The last Meta read (2-3 MB of rows), kept while this function instance lives and its version holds:
+ * tabs that refetch together after a pull share one database read.
+ */
+let metaMemo: { rev: string; data: Promise<MetaData | null> } | undefined
 
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
@@ -59,8 +77,17 @@ const json = (status: number, body: unknown) =>
 /** Pulls Meta and saves it to Supabase. The cron runs this every 10 minutes, so visitors read the saved pull. */
 async function pull(env: Env, store: Store): Promise<MetaData> {
   if (!env.META_ACCESS_TOKEN) throw new Error('META_ACCESS_TOKEN is not set on the Worker')
-  const next = keepLost(await fetchMeta(env.META_ACCESS_TOKEN, env.META_AD_ACCOUNT_ID), await store.get('meta', 'json'))
+  const start = Date.now()
+  // After the first pull, only chats updated since the last one (10 minutes' overlap): a full pull takes
+  // minutes, past the Edge Function's 150 s.
+  // ponytail: a chat deleted on Meta stays; run a full pull (delete settings 'meta.synced') to drop them.
+  const last = Number((await store.get('meta.synced', 'json')) ?? 0)
+  const since = last ? new Date(last - 10 * 60e3).toISOString() : undefined
+  const fresh = await fetchMeta(env.META_ACCESS_TOKEN, env.META_AD_ACCOUNT_ID, since)
+  // A partial pull removes no rows, so nothing to keep; a full one reads the last pull (MBs) only if it lost a Page.
+  const next = !since && fresh.warnings.length ? keepLost(fresh, await store.get('meta', 'json')) : fresh
   await store.put('meta', JSON.stringify(next))
+  await store.put('meta.synced', String(start))
   return next
 }
 
@@ -109,15 +136,25 @@ export async function handle(req: Request, env: Env, ctx: Ctx): Promise<Response
   // Managers and salespeople get only their assigned campaigns' data (server/scope.ts);
   // a salesperson set to "Only their own" gets only leads assigned to them (server/crm.ts).
   const polled = req.method === 'GET' && POLLED.includes(pathname)
-  const etag = polled ? await etagOf(store, user) : ''
-  if (polled && matches(req.headers.get('If-None-Match'), etag)) return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': CACHE } })
+  // Read before the data, so a save landing in between makes the next poll fetch again, never miss it.
+  const revs: Revs = (await store.get('rev', 'json')) ?? {}
+  const etag = polled ? tagOf(user.id, kindsOf(pathname, user), revs) : ''
+  if (polled && strong(req.headers.get('If-None-Match')) === etag) return new Response(null, { status: 304, headers: { ETag: etag, 'Cache-Control': CACHE } })
   const tag = (r: Response) => {
     if (polled && r.status === 200) r.headers.set('ETag', etag), r.headers.set('Cache-Control', CACHE)
     return r
   }
-  const raw = async (): Promise<MetaData> => (await store.get('meta', 'json')) ?? (await pull(env, store))
+  const raw = async (): Promise<MetaData> => {
+    const hit = revs.meta && metaMemo?.rev === revs.meta ? metaMemo.data : undefined
+    const data = hit ?? (store.get('meta', 'json') as Promise<MetaData | null>)
+    if (!hit && revs.meta) {
+      const memo = (metaMemo = { rev: revs.meta, data })
+      data.catch(() => metaMemo === memo && (metaMemo = undefined))
+    }
+    return (await data) ?? (await pull(env, store))
+  }
   const meta = async (): Promise<MetaData> => scopeFor(await raw(), user, await loadDoc(store))
-  const crm = await handleCrm(req, user, store, raw, async () => loadAccounts(store))
+  const crm = await handleCrm(req, user, store)
   if (crm) return tag(crm)
   if (pathname === '/api/meta') {
     // Only the very first visit, before any cron run, waits for Meta.
@@ -150,5 +187,6 @@ export async function cron(env: Env) {
   const m = await pull(env, store)
   await tick(store, m, await loadAccounts(store))
   // From 10 pm, once a night: the automatic Google Sheet backup.
-  await nightlySheet(store, m)
+  // The pull holds only the chats that changed: the backup reads them all, once a night.
+  await nightlySheet(store, async () => (m.socialSince ? await store.get('meta', 'json') : m))
 }

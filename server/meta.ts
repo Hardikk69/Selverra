@@ -92,7 +92,12 @@ async function all(path: string, token: string, params: Record<string, string> =
 
 const INSIGHTS = 'insights.date_preset(this_month){spend,impressions,clicks,ctr,actions}'
 
-export async function fetchMeta(token: string, accountId?: string) {
+/**
+ * The whole account, or with `since` (ISO time) only the Messenger chats updated since then: a full pull
+ * (1,900 chats with their threads) takes minutes, past the Edge Function's 150 s. Saving a pull with
+ * socialSince adds and updates conversation rows and removes none (server/db.ts writeMeta).
+ */
+export async function fetchMeta(token: string, accountId?: string, since?: string) {
   const act =
     (accountId && (accountId.startsWith('act_') ? accountId : `act_${accountId}`)) ||
     (await get('me/adaccounts', token, { fields: 'id', limit: '1' })).data?.[0]?.id
@@ -149,7 +154,7 @@ export async function fetchMeta(token: string, accountId?: string) {
   const adPosts = (k: string) => [...new Set(ads.map((a) => a.creative?.[k]).filter(Boolean) as string[])]
   const social = (
     await Promise.all(
-      pages.map((p) => fetchSocial(p, warnings, adPosts('effective_object_story_id'), adPosts('effective_instagram_media_id'))),
+      pages.map((p) => fetchSocial(p, warnings, adPosts('effective_object_story_id'), adPosts('effective_instagram_media_id'), since)),
     )
   ).flat()
 
@@ -164,6 +169,8 @@ export async function fetchMeta(token: string, accountId?: string) {
     leads,
     social,
     warnings,
+    /** Set when social holds only what changed since then (see above). */
+    socialSince: since,
   }
 }
 
@@ -193,7 +200,7 @@ const says = (text: string | undefined, attached = false) =>
  * Comments come from the latest 100 posts / 100 IG media plus every ad's post.
  * ponytail: 100 comments per post; page through comments if a post gets more.
  */
-async function fetchSocial(p: Row, warnings: string[], adStories: string[], adMedia: string[]): Promise<Social[]> {
+async function fetchSocial(p: Row, warnings: string[], adStories: string[], adMedia: string[], since?: string): Promise<Social[]> {
   const t = p.access_token as string
   const ig = p.instagram_business_account as Row | undefined
   const out: Social[] = []
@@ -204,8 +211,17 @@ async function fetchSocial(p: Row, warnings: string[], adStories: string[], adMe
 
   await Promise.all([
     safe('Messenger', async () => {
-      const fields = 'link,participants,messages.limit(50){message,from,created_time,attachments.limit(1){name}}'
-      const convs = await all(`${p.id}/conversations`, t, { fields, limit: '100' })
+      const fields = 'link,updated_time,participants,messages.limit(50){message,from,created_time,attachments.limit(1){name}}'
+      // Meta lists the most recently updated chats first: with `since`, stop at the first older one.
+      const convs: Row[] = []
+      let page = await get(`${p.id}/conversations`, t, { fields, limit: since ? '25' : '100' })
+      for (let i = 0; ; i++) {
+        const rows = (page.data ?? []) as Row[]
+        const fresh = since ? rows.filter((c) => !c.updated_time || new Date(c.updated_time).toISOString() >= since) : rows
+        convs.push(...fresh)
+        if (fresh.length < rows.length || !page.paging?.next || i >= 39) break
+        page = await get(page.paging.next, t)
+      }
       await Promise.all(
         convs.map(async (c) => {
           const who = (c.participants?.data as Row[] | undefined)?.find((x) => x.id !== p.id)

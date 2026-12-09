@@ -846,7 +846,7 @@ export async function numberLeads(store: Store, doc: Doc, m?: MetaData | null): 
   return (await store.get('lead_numbers', 'json')) ?? have
 }
 
-/** Auto-assign and numbering pass, for the cron and for each page load. */
+/** Auto-assign and numbering pass over new Meta leads: the cron (every 10 minutes) and Meta's webhook run it. */
 export async function tick(store: Store, m: MetaData | null | undefined, staff: { name: string; role: string; active: boolean; campaigns?: string[] }[]) {
   const doc = await loadDoc(store)
   if (autoAssign(doc, m, staff)) await saveDoc(store, doc)
@@ -856,16 +856,12 @@ export async function tick(store: Store, m: MetaData | null | undefined, staff: 
 }
 
 /** Handles /api/crm and /api/sheet. Returns null for any other path. */
-export async function handleCrm(
-  req: Request,
-  user: User,
-  store: Store,
-  meta: () => Promise<MetaData | null | undefined>,
-  staff: () => Promise<{ name: string; role: string; active: boolean; campaigns?: string[] }[]>,
-): Promise<Response | null> {
+export async function handleCrm(req: Request, user: User, store: Store): Promise<Response | null> {
   const { pathname } = new URL(req.url)
   if (pathname === '/api/crm' && req.method === 'GET') {
-    const doc = await tick(store, await meta().catch(() => null), await staff())
+    // No Meta read (MBs, polled every 15 s): the cron and webhook number and assign Meta leads (tick).
+    const doc = await loadDoc(store)
+    doc.numbers = await numberLeads(store, doc).catch(() => undefined)
     return json(200, viewDoc(doc, user))
   }
   if (pathname === '/api/crm' && req.method === 'POST') {
@@ -979,14 +975,17 @@ export function sheetTabs(doc: Doc, m?: MetaData | null): Record<string, unknown
  * The Worker cron calls this every 10 minutes: from 10 pm store time, once a day, it backs up to the
  * Google Sheet when automatic backup is on, with nobody signed in. Skipped if a backup ran in the last 2 hours.
  */
-export async function nightlySheet(store: Store, m: MetaData | null | undefined, now = new Date()) {
+export async function nightlySheet(store: Store, meta: () => Promise<MetaData | null | undefined>, now = new Date()) {
+  // The hour first: the cron runs every 10 minutes, and the doc is a read of every CRM table.
+  if (local(now).slice(11, 13) < '22') return
   const doc = await loadDoc(store)
   const sh = doc.settings.sheet
   const today = localDay(now)
-  if (!sh.auto || !SHEET_URL.test(sh.url) || local(now).slice(11, 13) < '22') return
+  if (!sh.auto || !SHEET_URL.test(sh.url)) return
   if ((await store.get('sheet.nightly', 'json')) === today || now.getTime() - new Date(sh.last || 0).getTime() < 2 * 3600e3) return
   // One try a night: a sheet that refuses is logged once in the history, not every 10 minutes.
   await store.put('sheet.nightly', JSON.stringify(today))
+  const m = await meta()
   doc.numbers = await numberLeads(store, doc, m).catch(() => undefined)
   await postSheet(store, sheetTabs(doc, m), 'Nightly backup')
 }

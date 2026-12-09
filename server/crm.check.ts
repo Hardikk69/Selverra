@@ -233,10 +233,10 @@ const kv = new Map<string, string>([['crm', JSON.stringify(n)]])
 const store = { get: async (k: string) => (kv.has(k) ? JSON.parse(kv.get(k)!) : null), put: async (k: string, v: string) => void kv.set(k, v) }
 let sent = 0
 globalThis.fetch = (async () => (sent++, new Response('{"ok":true}'))) as typeof fetch
-await nightlySheet(store, null, new Date('2026-12-05T15:00:00Z')) // 20:30 IST: too early
+await nightlySheet(store, async () => null, new Date('2026-12-05T15:00:00Z')) // 20:30 IST: too early
 assert.equal(sent, 0)
-await nightlySheet(store, null, new Date('2026-12-05T16:40:00Z')) // 22:10 IST
-await nightlySheet(store, null, new Date('2026-12-05T16:50:00Z')) // same night: once only
+await nightlySheet(store, async () => null, new Date('2026-12-05T16:40:00Z')) // 22:10 IST
+await nightlySheet(store, async () => null, new Date('2026-12-05T16:50:00Z')) // same night: once only
 assert.equal(sent, 1)
 assert.equal(JSON.parse(kv.get('crm')!).history[0].by, 'Nightly backup')
 
