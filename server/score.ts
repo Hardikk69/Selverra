@@ -180,7 +180,9 @@ export async function checkNew(saved: Saved, raw: string, key: string | undefine
   }
   // The prompt is part of the hash, so editing it re-scores leads on their next check.
   const hash = new Map(await Promise.all(leads.map(async (l) => [l.id, await sha1(PROMPT + JSON.stringify(l))] as const)))
-  const todo = leads.filter((l) => saved[l.id]?.hash !== hash.get(l.id))
+  // At most 120 leads (8 OpenAI calls) per request: Cloudflare's free plan allows 50 outgoing calls per request.
+  // The rest are scored on the next app loads, 120 at a time.
+  const todo = leads.filter((l) => saved[l.id]?.hash !== hash.get(l.id)).slice(0, 120)
   try {
     const out = await scoreLeads(key, model, todo)
     for (const l of todo) if (out.scores[l.id]) saved[l.id] = { ...out.scores[l.id], hash: hash.get(l.id)! }

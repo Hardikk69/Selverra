@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client'
 import './index.css'
 import { fetchMe, listUsers, SESSION, setMembers } from './data/auth'
 import { loadMeta } from './data/meta'
-import { checkAll, loadScores } from './data/score'
+import { loadScores } from './data/score'
 import { loadCrm } from './data/db'
 
 const render = (node: ReactNode) =>
@@ -42,8 +42,8 @@ async function start() {
       ) : null}
     </>,
   )
-  // Saved scores show at once; new or changed leads are checked in the background.
-  checkAll()
+  // Saved scores show at once. No AI check on page load: it ran OpenAI on every visit. New leads are
+  // checked when imported or added (pages/Leads.tsx), or one at a time from the lead page.
 }
 
 void start()

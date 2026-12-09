@@ -36,10 +36,13 @@ function rest(url: string | undefined, secret: string | undefined) {
   const chunks = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n))
   const quoted = (vs: string[]) => encodeURIComponent(`(${vs.map((v) => `"${v.replace(/["\\]/g, '\\$&')}"`).join(',')})`)
   return {
-    async select(table: string, query: string): Promise<Row[]> {
+    /** `raw` gets each page's response text, for a snapshot no later edit of the rows can reach. */
+    async select(table: string, query: string, raw?: string[]): Promise<Row[]> {
       const out: Row[] = []
       for (;;) {
-        const page: Row[] = await (await call(`${table}?select=*${query}&limit=${PAGE}&offset=${out.length}`)).json()
+        const text = await (await call(`${table}?select=*${query}&limit=${PAGE}&offset=${out.length}`)).text()
+        raw?.push(text)
+        const page: Row[] = JSON.parse(text)
         out.push(...page)
         if (page.length < PAGE) return out
       }
@@ -180,41 +183,54 @@ function editOf(r: Row): Edit {
 
 export function supabaseStore(url: string | undefined, secret: string | undefined): Store {
   const db = rest(url, secret)
-  /** What each table held when this store last read or wrote it: key (or list parent) -> row as JSON. */
-  const seen = new Map<string, Map<string, string>>()
+  /**
+   * What each table held when this store last read or wrote it: key (or list parent) -> row as JSON.
+   * Built only when a save needs it, from the response text (the app edits rows in place before saving):
+   * a read-only request (most of them) skips the cost, which alone blew the Worker's CPU limit on a large Meta pull.
+   */
+  const seen = new Map<string, () => Map<string, string>>()
+  const once = <T>(f: () => T) => {
+    let v: T | undefined
+    return () => (v ??= f())
+  }
+  const pages = (raw: string[]): Row[] => raw.flatMap((t) => JSON.parse(t))
 
   async function readTable(s: Spec): Promise<Row[]> {
-    const rows = await db.select(s.table, `&order=${s.order}`)
-    const app = rows.map((r) => fromDb(s, r))
-    seen.set(s.table, new Map(rows.map((r, i) => [String(r[col(s, s.key)]), stable(toDb(s, app[i], r.position ?? 0))])))
-    return app
+    const raw: string[] = []
+    const rows = await db.select(s.table, `&order=${s.order}`, raw)
+    seen.set(s.table, once(() => new Map(pages(raw).map((r) => [String(r[col(s, s.key)]), stable(toDb(s, fromDb(s, r), r.position ?? 0))]))))
+    return rows.map((r) => fromDb(s, r))
   }
   async function writeTable(s: Spec, rows: Row[]) {
-    const prev = seen.get(s.table) ?? (await readTable(s), seen.get(s.table)!)
+    const prev = (seen.get(s.table) ?? (await readTable(s), seen.get(s.table)!))()
     const next = new Map<string, Row>()
     rows.filter((r) => r[s.key] != null && r[s.key] !== '').forEach((r, i) => next.set(String(r[s.key]), toDb(s, r, i)))
     const changed = [...next].filter(([k, d]) => prev.get(k) !== stable(d)).map(([, d]) => d)
     const gone = [...prev.keys()].filter((k) => !next.has(k))
     if (changed.length) await db.upsert(s.table, changed, col(s, s.key))
     if (gone.length) await db.removeIn(s.table, col(s, s.key), gone)
-    seen.set(s.table, new Map([...next].map(([k, d]) => [k, stable(d)])))
+    seen.set(s.table, once(() => new Map([...next].map(([k, d]) => [k, stable(d)]))))
   }
 
   /** A list table: rows grouped by parent, in position order. */
   async function readList(s: Spec): Promise<Map<string, Row[]>> {
     const p = s.key && col(s, s.key)
-    const rows = await db.select(s.table, `&order=${p ? `${p}.asc,` : ''}position.asc`)
-    const groups = new Map<string, Row[]>()
-    for (const r of rows) {
-      const g = p ? String(r[p]) : ''
-      if (!groups.has(g)) groups.set(g, [])
-      groups.get(g)!.push(fromDb(s, r))
+    const raw: string[] = []
+    const rows = await db.select(s.table, `&order=${p ? `${p}.asc,` : ''}position.asc`, raw)
+    const group = (rs: Row[]) => {
+      const groups = new Map<string, Row[]>()
+      for (const r of rs) {
+        const g = p ? String(r[p]) : ''
+        if (!groups.has(g)) groups.set(g, [])
+        groups.get(g)!.push(fromDb(s, r))
+      }
+      return groups
     }
-    seen.set(s.table, new Map([...groups].map(([g, xs]) => [g, stable(xs.map((x, i) => toDb(s, x, i)))])))
-    return groups
+    seen.set(s.table, once(() => new Map([...group(pages(raw))].map(([g, xs]) => [g, stable(xs.map((x, i) => toDb(s, x, i)))]))))
+    return group(rows)
   }
   async function writeList(s: Spec, groups: Map<string, Row[]>) {
-    const prev = seen.get(s.table) ?? (await readList(s), seen.get(s.table)!)
+    const prev = (seen.get(s.table) ?? (await readList(s), seen.get(s.table)!))()
     const p = s.key && col(s, s.key)
     const now = new Map<string, string>()
     for (const g of new Set([...prev.keys(), ...groups.keys()])) {
@@ -227,17 +243,18 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
       if (xs.length) await db.upsert(s.table, xs.map((x) => (p ? { [p]: g, ...x } : x)), p ? `${p},position` : 'position')
       await db.remove(s.table, `${where}position=gte.${xs.length}`)
     }
-    seen.set(s.table, now)
+    seen.set(s.table, () => now)
   }
 
   /** Settings rows under one prefix ('crm.', 'modules.', 'meta_pull.'), as an object. */
   async function readSettings(prefix: string): Promise<Row> {
-    const rows = await db.select('settings', `&key=like.${encodeURIComponent(prefix + '*')}&order=key.asc`)
-    seen.set('settings:' + prefix, new Map(rows.map((r) => [r.key, stable(r.value)])))
+    const raw: string[] = []
+    const rows = await db.select('settings', `&key=like.${encodeURIComponent(prefix + '*')}&order=key.asc`, raw)
+    seen.set('settings:' + prefix, once(() => new Map(pages(raw).map((r) => [r.key, stable(r.value)]))))
     return Object.fromEntries(rows.map((r) => [r.key.slice(prefix.length), r.value]))
   }
   async function writeSettings(prefix: string, values: Row) {
-    const prev = seen.get('settings:' + prefix) ?? (await readSettings(prefix), seen.get('settings:' + prefix)!)
+    const prev = (seen.get('settings:' + prefix) ?? (await readSettings(prefix), seen.get('settings:' + prefix)!))()
     const next = Object.entries(values)
       .filter(([, v]) => v !== undefined)
       .map(([k, value]) => ({ key: prefix + k, value }))
@@ -245,7 +262,7 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
     const gone = [...prev.keys()].filter((k) => !next.some((r) => r.key === k))
     if (changed.length) await db.upsert('settings', changed, 'key')
     if (gone.length) await db.removeIn('settings', 'key', gone)
-    seen.set('settings:' + prefix, new Map(next.map((r) => [r.key, stable(r.value)])))
+    seen.set('settings:' + prefix, once(() => new Map(next.map((r) => [r.key, stable(r.value)]))))
   }
 
   async function readDoc(): Promise<Partial<Doc>> {
