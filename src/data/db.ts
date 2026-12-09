@@ -227,8 +227,11 @@ let ownWas: string | null = null
 
 /** How often the open app checks the server for changes made elsewhere, and re-reads the Meta leads. */
 const LIVE_MS = 15e3
+/** Without a server ETag (the Vite dev server), the Meta leads are re-read on a timer instead. */
 const META_MS = 60e3
 let metaAt = Date.now()
+/** The Meta version named in the last /api/crm ETag ("…/meta=<ver>"). Null: re-read on the first pull. */
+let metaWas: string | null = null
 let pulling: Promise<void> | null = null
 
 /** Fetch the doc (and, every minute or when this user's leads changed, the Meta leads). One at a time. */
@@ -245,9 +248,12 @@ async function pullOnce() {
   if (at !== saves) return
   DOC = next
   const key = ownKey()
-  if ((ownWas !== null && key !== ownWas) || Date.now() - metaAt > META_MS) {
+  const metaVer = r.headers.get('ETag')?.match(/meta=([^/"]+)/)?.[1]
+  const metaMoved = metaVer ? metaVer !== metaWas : Date.now() - metaAt > META_MS
+  if ((ownWas !== null && key !== ownWas) || metaMoved) {
     metaAt = Date.now()
-    await loadMeta().catch((e: Error) => console.error('Could not reload Meta leads:', e))
+    // Recorded only once read, so a failed read is tried again on the next pull.
+    await loadMeta().then(() => void (metaVer && (metaWas = metaVer))).catch((e: Error) => console.error('Could not reload Meta leads:', e))
   }
   ownWas = key
   apply()

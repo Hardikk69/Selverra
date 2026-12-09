@@ -41,7 +41,9 @@ type Revs = Record<string, string>
  */
 const kindsOf = (path: string, user: PublicUser) => {
   const own = user.role === 'owner'
-  if (path === '/api/crm') return ['crm', 'users']
+  // 'meta' too: the app reads its version from this ETag and fetches /api/meta only when it moved, instead
+  // of polling /api/meta every minute (each poll is a Worker request; the free plan allows 100k a day).
+  if (path === '/api/crm') return ['crm', 'users', 'meta']
   if (path === '/api/meta') return own ? ['meta', 'users'] : ['meta', 'users', 'crm']
   return own ? ['scores', 'users'] : ['scores', 'users', 'meta', 'crm']
 }
