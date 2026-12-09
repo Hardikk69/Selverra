@@ -1,6 +1,6 @@
-// Which part of the Meta pull each account may see. The owner sees everything; managers and
-// salespeople see only the campaigns the owner assigned them (Settings → People), with those
-// campaigns' ad sets, ads, form leads and DMs. Shared by the Worker, the Vite dev server and the browser.
+// Which part of the Meta pull each account may see. The owner sees everything. Every manager gets
+// every campaign's leads, but no spend or other numbers; a salesperson gets only leads assigned to them;
+// a BDM keeps the campaigns the owner gave them before campaigns stopped being handed out. Shared by the Worker, the Vite dev server and the browser.
 import type { MetaData, Social } from './meta.ts'
 import type { Saved } from './score.ts'
 
@@ -54,7 +54,12 @@ export function attribute(m: MetaData) {
  */
 export function scopeMeta(m: MetaData, user: { role: string; campaigns?: string[] }, assigned: (id: string) => boolean = () => false): MetaData {
   if (user.role === 'owner') return m
-  const ids = new Set(user.campaigns ?? [])
+  // Campaign names stay so each lead can show where it came from; spend, clicks and daily numbers go.
+  if (user.role === 'manager') {
+    const bare = ({ insights, ...r }: Row) => r
+    return { ...m, campaigns: m.campaigns.map(bare), adsets: m.adsets.map(bare), ads: m.ads.map(bare), daily: [] } as MetaData
+  }
+  const ids = new Set(user.role === 'bdm' ? (user.campaigns ?? []) : [])
   const campaigns = m.campaigns.filter((c) => ids.has(c.id))
   const names = new Set(campaigns.map((c) => c.name))
   const adsets = m.adsets.filter((s) => ids.has(s.campaign_id))

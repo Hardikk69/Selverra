@@ -36,6 +36,9 @@ const d = freshDoc(new Date('2026-12-01T00:00:00Z'))
 // The owner and managers assign.
 assert.equal(applyOps(freshDoc(new Date('2026-12-01T00:00:00Z')), [{ t: 'lead', id: 'L1', name: 'Neha', patch: { rep: 'Priya' } }], owner, now), null)
 assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { rep: 'Priya' } }], mira, now), null)
+// A manager with a team assigns only within it.
+assert.equal(applyOps(freshDoc(), [{ t: 'lead', id: 'L1', patch: { rep: 'Amit' } }], { ...mira, team: ['Priya'] }, now), 'You can assign leads only to your own salespeople.')
+assert.equal(applyOps(freshDoc(), [{ t: 'lead', id: 'L1', patch: { rep: 'Priya' } }], { ...mira, team: ['Priya'] }, now), null)
 assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', patch: { stage: 'Visit scheduled' } }], priya, now), 'Pick the visit date and time.')
 assert.equal(applyOps(d, [{ t: 'lead', id: 'L1', name: 'Neha', patch: { stage: 'Visit scheduled', visitAt: '2026-12-06T16:00' } }], priya, now), null)
 assert.deepEqual(d.tasks.map((t) => [t.type, t.date, t.at, t.rep]), [
@@ -84,7 +87,6 @@ assert.match(applyOps(t, [{ t: 'task', task: { id: 'x', title: 'Call soon', rep:
 assert.match(applyOps(t, [{ t: 'untask', id: 'x' }], mira, now)!, /delete/)
 assert.equal(applyOps(t, [{ t: 'untask', id: 'x' }], owner, now), null)
 
-// Rotation: turns across salespeople, skipping a paused one and anyone at their cap; the backlog stays put.
 const m = {
   leads: [
     { id: 'old', created_time: '2026-11-01T00:00:00Z', field_data: [] },
@@ -95,55 +97,12 @@ const m = {
   ],
   social: [], ads: [], adsets: [], campaigns: [],
 } as unknown as MetaData
-const staff = [
-  { name: 'Priya', role: 'sales', active: true },
-  { name: 'Amit', role: 'sales', active: true },
-  { name: 'Zara', role: 'sales', active: true },
-  { name: 'Mona', role: 'manager', active: true },
-]
-const r = fillDoc({ settings: { ...freshDoc().settings, assign: { ...freshDoc().settings.assign, method: 'turns', since: '2026-12-01T00:00:00Z', pool: { Zara: { on: false, cap: 0 }, Amit: { on: true, cap: 1 } } } } })
-assert.equal(autoAssign(r, m, staff, now), true)
-assert.deepEqual(['old', 'a', 'b', 'c', 'e'].map((id) => r.leads[id]?.rep), [undefined, 'Priya', 'Amit', 'Priya', 'Priya'])
-assert.equal(r.tasks.length, 0, 'assigning a lead makes no task for it')
-
-// Not contacted within the reassign time: goes to the next person.
-const later = new Date(now.getTime() + 61 * 60e3)
-autoAssign(r, m, staff, later)
-assert.equal(r.leads.a.rep, 'Priya', 'Amit is at his cap and Zara is paused, so nobody else can take it')
-r.settings.assign.pool.Amit.cap = 10
-autoAssign(r, m, staff, later)
-assert.equal(r.leads.a.rep, 'Amit')
-assert.match(r.leads.a.log!.at(-1)!.text, /Reassigned from Priya to Amit/)
-
-// Manual mode: a lead waiting past the alert time makes no task; the manager assigns from their dashboard.
-const s = freshDoc(new Date('2026-12-01T00:00:00Z'))
-autoAssign(s, m, staff, new Date(now.getTime() + 2.5 * 60e3))
-assert.equal(s.tasks.length, 0)
+// Auto-assign is off: managers hand out every lead, whatever the saved method.
+const r = fillDoc({ settings: { ...freshDoc().settings, assign: { ...freshDoc().settings.assign, method: 'turns', since: '2026-12-01T00:00:00Z' } } })
+assert.equal(autoAssign(r, m, [{ name: 'Priya', role: 'sales', active: true, campaigns: [] }], now), false)
+assert.equal(r.leads.a?.rep, undefined)
 // Old per-lead assignment tasks are dropped when the doc loads.
 assert.equal(fillDoc({ tasks: [{ id: 'unassigned-a', auto: 'unassigned' }, { id: 'k', type: 'Site visit' }] }).tasks.map((x) => x.type).join(), 'Studio visit')
-
-// By campaign, in manual mode too: leads go to the salespeople who have the campaign, shared out;
-// a lead from no campaign waits, and the manager's "Assign X" task is closed once X has someone.
-const mc = {
-  leads: [
-    { id: 'p1', adset_id: 's1', created_time: '2026-12-05T05:00:00Z', field_data: [] },
-    { id: 'p2', campaign_name: 'Diwali', created_time: '2026-12-05T05:01:00Z', field_data: [] },
-    { id: 'p3', created_time: '2026-12-05T05:02:00Z', field_data: [] },
-  ],
-  social: [], ads: [], adsets: [{ id: 's1', campaign_id: 'c1' }], campaigns: [{ id: 'c1', name: 'Diwali' }],
-} as unknown as MetaData
-const cs = freshDoc(new Date('2026-12-01T00:00:00Z'))
-cs.added.push({ id: 'h2', name: 'Walk-in', campaign: 'Diwali', created: '2026-12-05T05:03:00Z' })
-cs.tasks.push({ id: 'unassigned-p1', leadId: 'p1', title: 'Assign', rep: 'Mona', done: false })
-const withC = [{ ...staff[0], campaigns: ['c1'] }, { ...staff[1], campaigns: ['c1'] }, staff[2], staff[3]]
-assert.equal(autoAssign(cs, mc, withC, now), true)
-assert.deepEqual(['p1', 'p2', 'p3', 'h2'].map((id) => cs.leads[id]?.rep), ['Priya', 'Amit', undefined, 'Priya'])
-assert.equal(cs.tasks.find((x) => x.id === 'unassigned-p1')?.done, true)
-assert.match(cs.leads.p1.log!.at(-1)!.text, /their campaign/)
-const noRule = freshDoc(new Date('2026-12-01T00:00:00Z'))
-noRule.settings.auto.byCampaign = false
-autoAssign(noRule, mc, withC, now)
-assert.equal(noRule.leads.p1?.rep, undefined)
 
 // A salesperson on "Only their own" sees only their leads and tasks; phones masked when switched off.
 const v = freshDoc()
@@ -159,11 +118,12 @@ assert.deepEqual(scoped.leads.map((l) => l.id), ['a'])
 assert.equal(scoped.leads[0].field_data[0].values[0], '+91982•••••45')
 assert.equal(maskPhone('No phone'), 'No phone')
 
-// A lead assigned to someone reaches them, and their manager, even from a campaign they were not given.
+// A lead assigned to someone reaches them even from a campaign they were not given.
 {
   const far = { ...m, campaigns: [], adsets: [], ads: [], social: [], forms: [], leads: [{ id: 'a', adset_id: 'x', field_data: [] }, { id: 'b', adset_id: 'x', field_data: [] }, { id: 'u', adset_id: 'x', field_data: [] }] } as unknown as MetaData
   assert.deepEqual(scopeFor(far, { ...priya, campaigns: [] }, v).leads.map((l) => l.id), ['a'])
-  assert.deepEqual(scopeFor(far, { ...mira, campaigns: [], team: ['Priya'] }, v).leads.map((l) => l.id), ['a'])
+  // Every manager sees every lead, their team's or not.
+  assert.deepEqual(scopeFor(far, { ...mira, campaigns: [], team: ['Priya'] }, v).leads.map((l) => l.id), ['a', 'b', 'u'])
 }
 // Shared module settings reach a salesperson; per-lead records only for their own leads, and their save keeps others'.
 v.modules = { rates: { '22K Yellow Gold': 7800 }, services: [{ leadId: 'a', id: 's1' }, { leadId: 'b', id: 's2' }] }

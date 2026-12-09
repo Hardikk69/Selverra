@@ -3,7 +3,7 @@ import { SlaBanner } from '../components/CrmDialogs'
 import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
-import { LEADS, OPEN_LEAD, periodLabel, SALESPEOPLE, TASK_FOR, TASKS, VISITS, inPeriod, reportsTo } from '../data/store'
+import { LEADS, periodLabel, SALESPEOPLE, TASK_FOR, TASKS, VISITS, inPeriod, reportsTo } from '../data/store'
 import { PREVIEW, previewSees, save, type Op } from '../data/db'
 import { avatar, type Lead } from '../data/types'
 import { barWidth, pct } from '../lib/format'
@@ -37,7 +37,15 @@ export default function ManagerDashboard({
 
   const unassigned = LEADS.filter((l) => l.rep === 'Unassigned' && previewSees(l))
   // One-time assignment: the manager hands each new lead to a salesperson. No task is made per lead.
-  const [pick, setPick] = useState<Record<string, string>>({})
+  const [count, setCount] = useState<Record<string, number>>({})
+  const asked = reps.reduce((n, r) => n + (count[r] || 0), 0)
+  // Oldest waiting first, handed out in the order the salespeople are listed.
+  const giveCounts = () => {
+    const queue = [...unassigned].sort((x, y) => x.created.localeCompare(y.created))
+    const pairs = reps.flatMap((r) => queue.splice(0, count[r] || 0).map((l): [Lead, string] => [l, r]))
+    assign(pairs, `${pairs.length} leads assigned.`)
+    setCount({})
+  }
   const [toast, setToast] = useState<string | null>(null)
   const assign = (pairs: [Lead, string][], text: string) => {
     if (!pairs.length) return
@@ -184,53 +192,53 @@ export default function ManagerDashboard({
           {unassigned.length === 0 ? (
             <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">Every lead has a salesperson.</p>
           ) : null}
-          {unassigned.slice(0, 12).map((l) => {
-            const to = pick[l.id] ?? ''
-            return (
-              <div key={l.id} className="flex flex-wrap items-center gap-3 border-t border-line-soft py-3">
-                <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                  <a
-                    href="#/lead"
-                    onClick={(e) => {
-                      e.preventDefault()
-                      OPEN_LEAD.id = l.id
-                      go('lead')
-                    }}
-                    className="text-sm font-semibold text-ink no-underline"
-                  >
-                    {l.name}
-                  </a>
-                  <span className="text-[13px] text-ink-mute">
-                    {l.campaign || l.source} · {l.received}
-                  </span>
-                </div>
-                <select
-                  aria-label={`Salesperson for ${l.name}`}
-                  value={to}
-                  onChange={(e) => setPick({ ...pick, [l.id]: e.target.value })}
-                  className="min-h-10 max-w-[160px] rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
-                >
-                  <option value="">Pick salesperson</option>
-                  {reps.map((r) => (
-                    <option key={r}>{r}</option>
-                  ))}
-                </select>
+          {unassigned.length && reps.length ? (
+            <>
+              <p className="m-0 text-[13px] text-ink-mute">
+                Type how many each salesperson gets. The oldest waiting leads go first. To pick lead by lead, use Leads.
+              </p>
+              {reps.map((r) => {
+                const t = team.find((x) => x.rep === r)
+                return (
+                  <label key={r} className="flex items-center gap-3 border-t border-line-soft py-2.5">
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="text-sm font-semibold text-ink">{r}</span>
+                      <span className="text-xs text-ink-mute">
+                        {t?.leads ?? 0} leads · {t?.fresh ?? 0} new
+                      </span>
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={unassigned.length}
+                      inputMode="numeric"
+                      aria-label={`Leads for ${r}`}
+                      value={count[r] || ''}
+                      placeholder="0"
+                      onChange={(e) => setCount({ ...count, [r]: Math.max(0, Math.floor(Number(e.target.value) || 0)) })}
+                      className="min-h-10 w-20 rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-right text-[13px] text-ink"
+                    />
+                  </label>
+                )
+              })}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-3">
+                <span className={`text-[13px] ${asked > unassigned.length ? 'text-bad' : 'text-ink-mute'}`}>
+                  {asked > unassigned.length ? `Only ${unassigned.length} waiting, you asked for ${asked}` : `${asked} of ${unassigned.length} picked`}
+                </span>
                 <button
                   type="button"
-                  disabled={!to}
-                  onClick={() => assign([[l, to]], `${l.name} assigned to ${to}.`)}
+                  disabled={!asked || asked > unassigned.length}
+                  onClick={giveCounts}
                   className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-35"
                 >
-                  Assign
+                  Assign {asked || ''} leads
                 </button>
               </div>
-            )
-          })}
-          {unassigned.length > 12 ? (
-            <button type="button" onClick={() => go('leads')} className="cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] font-semibold text-plum">
-              {unassigned.length - 12} more in Leads →
-            </button>
+            </>
           ) : null}
+          <button type="button" onClick={() => go('leads')} className="cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] font-semibold text-plum">
+            Assign one by one in Leads →
+          </button>
         </Card>
 
         <Card className="flex flex-col gap-3">

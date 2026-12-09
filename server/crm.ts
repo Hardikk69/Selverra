@@ -129,7 +129,6 @@ export const AUTO_RULES: { group: string; rules: { id: string; title: string; su
   {
     group: 'When a lead arrives',
     rules: [
-      { id: 'byCampaign', title: 'Lead comes from a campaign a salesperson has', sub: 'Assigned to them straight away, shared out when several have it' },
       { id: 'hni', title: 'Lead marked HNI or Ultra HNI', sub: 'Review task for the BDMs, unless a BDM marked it' },
     ],
   },
@@ -365,6 +364,8 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       if (patch.category !== undefined && patch.category && !(CATEGORIES as readonly string[]).includes(patch.category)) return 'Pick Regular, HNI or Ultra HNI.'
       if (patch.event && !doc.events.some((x) => x.id === patch.event)) return 'That event no longer exists.'
       if (patch.rep !== undefined && !can(user, 'leads.assign', s)) return 'You are not allowed to assign leads.'
+      if (patch.rep !== undefined && user.role === 'manager' && user.team && ![user.name, 'Unassigned', ...(user.team ?? [])].includes(patch.rep))
+        return 'You can assign leads only to your own salespeople.'
       if ((patch.status !== undefined || patch.collection !== undefined) && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
       if (patch.stage !== undefined && !can(user, 'leads.stage', s)) return 'You are not allowed to change stages.'
       if (patch.contact && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
@@ -697,7 +698,7 @@ export function scopeCrm(m: MetaData, user: User, doc: Doc): MetaData {
   if (user.role === 'owner') return m
   const s = doc.settings
   let { leads, social } = m
-  if (ownOnly(user, 'leads', s)) {
+  if (user.role !== 'manager' && ownOnly(user, 'leads', s)) {
     const own = ownLead(doc, user)
     leads = leads.filter((l) => own(l.id))
     const psids = new Set(leads.map(psidOf).filter(Boolean))
@@ -712,6 +713,9 @@ export function scopeCrm(m: MetaData, user: User, doc: Doc): MetaData {
 }
 
 // ---- Auto-assign ----
+
+/** Off: every lead waits as Unassigned until a manager hands it to one of their salespeople. */
+const AUTO_ASSIGN = false
 
 /** Every lead id with its name, arrival time and campaign id: Meta form leads, unfolded chats and comments, and added leads. */
 function leadList(doc: Doc, m?: MetaData | null) {
@@ -741,6 +745,8 @@ function leadList(doc: Doc, m?: MetaData | null) {
  * Returns true when it changed the doc.
  */
 export function autoAssign(doc: Doc, m: MetaData | null | undefined, staff: { name: string; role: string; active: boolean; campaigns?: string[] }[], now = new Date()): boolean {
+  // Managers now assign every lead by hand. Kept, switched off, in case auto-assign comes back.
+  if (!AUTO_ASSIGN) return false
   const a = doc.settings.assign
   const reps = staff.filter((x) => x.active && x.role === 'sales').map((x) => x.name)
   const today = localDay(now)

@@ -60,7 +60,7 @@ type NavItem = {
 
 const SCOPE: Record<Role, string> = {
   owner: 'Sees every team and every lead',
-  manager: 'Sees their own teams',
+  manager: 'Sees every lead, assigns to their team',
   sales: 'Sees only their own leads and tasks',
   bdm: 'Sees HNI leads and their own',
 }
@@ -74,10 +74,13 @@ const SECTION: Partial<Record<Route, string>> = {
   leads: 'leads', kanban: 'leads', lead: 'leads', calendar: 'calendar', campaigns: 'campaigns', campaign: 'campaigns',
   tasks: 'tasks', settings: 'settings', events: 'events', event: 'events',
 }
-/** May this role open the screen? Re-engagement and reports are for owners and managers. */
+/** Screens with spend, analytics or prices: owner only, never a manager. */
+const NOT_MANAGER: Route[] = ['campaigns', 'campaign', 'reports', 'collections']
+/** May this role open the screen? Re-engagement is for owners and managers. */
 export const routeOpen = (role: Role, r: Route) =>
   role === 'owner' ||
-  (!((role === 'sales' || role === 'bdm') && (r === 'reengage' || r === 'reports' || r === 'collections')) &&
+  (!(role === 'manager' && NOT_MANAGER.includes(r)) &&
+    !((role === 'sales' || role === 'bdm') && (r === 'reengage' || r === 'reports' || r === 'collections')) &&
     (!SECTION[r] || canAs(role, `${SECTION[r]}.open`) === true))
 
 function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {

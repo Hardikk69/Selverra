@@ -15,7 +15,6 @@ import {
   type User,
   type UserInput,
 } from '../data/auth'
-import { CAMPAIGNS } from '../data/store'
 import { avatar } from '../data/types'
 
 const INPUT = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
@@ -34,11 +33,6 @@ const ago = (iso: string | null) => {
   return new Date(iso).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
 }
 
-/** "None", one campaign's name, or "3 campaigns". Ids of campaigns gone from Meta are not counted. */
-const campaignsLine = (ids: string[] = []) => {
-  const names = CAMPAIGNS.filter((c) => ids.includes(c.id)).map((c) => c.name)
-  return names.length === 0 ? <span className="text-bad">None</span> : names.length === 1 ? <span title={names[0]} className="block max-w-[180px] truncate">{names[0]}</span> : <span title={names.join('\n')}>{names.length} campaigns</span>
-}
 
 /** The message to send a new person: where to go and how to sign in. */
 const loginText = (email: string, password: string) =>
@@ -116,7 +110,7 @@ export default function People() {
     .map((g) => ({ ...g, people: g.people.filter((u) => hit(u) || (!!g.head && hit(g.head))) }))
     .filter((g) => (g.head ? hit(g.head) || g.people.length : g.people.length))
 
-  const cols = canAdd ? 6 : 4
+  const cols = canAdd ? 5 : 4
   const row = (u: User, lead = false) => (
     <tr key={u.id} className={`border-t border-line-soft ${u.active ? '' : 'opacity-60'} ${lead ? 'bg-[#FBF9F8]' : ''}`}>
       <td className={`py-3 pr-3 ${lead ? 'pl-5' : 'pl-11'}`}>
@@ -131,7 +125,6 @@ export default function People() {
           {u.active && u.mustChange ? <Pill tone="bg-[#FEF3C7] text-[#92400E]">Not signed in yet</Pill> : null}
         </span>
       </td>
-      {canAdd ? <td className="px-3 py-3 text-ink-soft">{u.role === 'owner' ? 'All' : runs(u) ? campaignsLine(u.campaigns) : '—'}</td> : null}
       <td className="px-3 py-3 text-ink-soft">{ago(u.lastLogin)}</td>
       {canAdd ? (
         <td className="px-5 py-3">
@@ -203,7 +196,6 @@ export default function People() {
                 <th scope="col" className="px-5 py-2.5 font-medium">Person</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Role</th>
                 <th scope="col" className="px-3 py-2.5 font-medium">Status</th>
-                {canAdd ? <th scope="col" className="px-3 py-2.5 font-medium">Campaigns</th> : null}
                 <th scope="col" className="px-3 py-2.5 font-medium">Last sign-in</th>
                 {canAdd ? <th scope="col" className="px-5 py-2.5 text-right font-medium">Actions</th> : null}
               </tr>
@@ -473,44 +465,6 @@ function PersonDialog({
           </span>
         </div>
 
-        <fieldset className="m-0 flex flex-col gap-2 border-0 p-0">
-          <legend className="mb-1.5 flex w-full items-center justify-between text-xs font-medium text-ink-mute">
-            <span>Campaigns they can see ({v.campaigns.length} of {CAMPAIGNS.length})</span>
-            <span className="flex gap-3">
-              <button type="button" onClick={() => set('campaigns', CAMPAIGNS.map((c) => c.id))} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-plum">
-                All
-              </button>
-              <button type="button" onClick={() => set('campaigns', [])} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-ink-soft">
-                None
-              </button>
-            </span>
-          </legend>
-          {CAMPAIGNS.length === 0 ? (
-            <span className="text-xs text-ink-mute">No campaigns loaded from Meta yet.</span>
-          ) : (
-            <span className="flex max-h-48 flex-col overflow-y-auto rounded-xl border border-line">
-              {[...CAMPAIGNS]
-                .sort((a, b) => Number(b.status === 'Active') - Number(a.status === 'Active'))
-                .map((c) => (
-                  <label key={c.id} className="flex cursor-pointer items-center gap-2.5 border-b border-line-soft px-3 py-2 text-[13px] text-ink last:border-b-0 hover:bg-well">
-                    <input
-                      type="checkbox"
-                      checked={v.campaigns.includes(c.id)}
-                      onChange={(e) => set('campaigns', e.target.checked ? [...v.campaigns, c.id] : v.campaigns.filter((x) => x !== c.id))}
-                      className="h-4 w-4 shrink-0 accent-plum"
-                    />
-                    <span className={`h-2 w-2 shrink-0 rounded-full ${c.status === 'Active' ? 'bg-good' : 'bg-[#C9C3BF]'}`} aria-hidden />
-                    <span className="min-w-0 flex-1 truncate" title={c.name}>{c.name}</span>
-                    <span className="shrink-0 text-xs text-ink-mute">{c.objective}</span>
-                  </label>
-                ))}
-            </span>
-          )}
-          <span className="text-[11px] text-ink-mute">
-            They see only these campaigns and the leads that came from them. None ticked: no leads.
-            {managers ? '' : ' You can give only campaigns you can see yourself.'}
-          </span>
-        </fieldset>
 
         <div className="flex flex-col gap-2 border-t border-line-soft pt-3 text-[13px] text-ink">
           <label className="flex cursor-pointer items-center gap-2">

@@ -239,7 +239,6 @@ export default function Settings(_: { go: (r: Route) => void }) {
           { id: 'access' as Tab, label: 'Access & permissions' },
           ...(staff ? [{ id: 'team' as Tab, label: 'Team' }] : []),
           { id: 'stages' as Tab, label: 'Pipeline stages' },
-          { id: 'assignment' as Tab, label: 'Lead assignment' },
           ...(rulesOk ? [{ id: 'automation' as Tab, label: 'Automatic follow-ups' }] : []),
           { id: 'collections' as Tab, label: 'Collections' },
           { id: 'connections' as Tab, label: 'Connections' },

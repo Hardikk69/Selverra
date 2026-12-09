@@ -30,23 +30,24 @@ const m = {
 
 assert.equal(scopeMeta(m, { role: 'owner' }), m)
 
-const none = scopeMeta(m, { role: 'sales' })
+// A salesperson gets no campaign leads, even from campaigns granted before: only leads assigned to them.
+const none = scopeMeta(m, { role: 'sales', campaigns: ['2'] })
 assert.deepEqual([none.campaigns.length, none.leads.length, none.social.length, none.ads.length], [0, 0, 0, 0])
 
-const diwali = scopeMeta(m, { role: 'manager', campaigns: ['1'] })
-assert.deepEqual(diwali.campaigns.map((c) => c.id), ['1'])
-assert.deepEqual(diwali.leads, [])
-// The Messenger DM is guessed to the running Messenger ad set, which is Diwali's.
-assert.deepEqual(diwali.social.map((s) => s.id), ['s1'])
+// Every manager gets every lead and campaign name, but no spend.
+const mgr = scopeMeta({ ...m, campaigns: [{ id: '1', name: 'Diwali', insights: { spend: '9' } }, ...m.campaigns.slice(1)], daily: [{ campaign_id: '1' }] } as any, { role: 'manager' })
+assert.deepEqual(mgr.leads.map((l) => l.id), ['L2', 'L9'])
+assert.deepEqual(mgr.campaigns.map((c) => c.name), ['Diwali', 'Bridal'])
+assert.equal((mgr.campaigns[0] as any).insights, undefined)
+assert.deepEqual(mgr.daily, [])
 
-const bridal = scopeMeta(m, { role: 'sales', campaigns: ['2'] })
+// The chat folded into an assigned form lead comes with it; the Bridal comment is not assigned.
+const bridal = scopeMeta(m, { role: 'sales' }, (id) => id === 'L2')
 assert.deepEqual(bridal.leads.map((l) => l.id), ['L2'])
-// A comment on Bridal's ad post, and the chat folded into Bridal's form lead.
-assert.deepEqual(bridal.social.map((s) => s.id), ['s2', 's3'])
+assert.deepEqual(bridal.social.map((s) => s.id), ['s3'])
 assert.deepEqual(bridal.forms.map((f) => f.name), ['Bridal form'])
 
 const saved = { L2: { hash: 'x' }, L9: { hash: 'y' }, 'Facebook Messenger|s1': { hash: 'z' } } as any
 assert.deepEqual(Object.keys(scopeScores(saved, bridal)), ['L2'])
-assert.deepEqual(Object.keys(scopeScores(saved, diwali)), ['Facebook Messenger|s1'])
 
 console.log('scope.check: ok')
