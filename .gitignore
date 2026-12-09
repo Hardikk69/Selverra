@@ -2,3 +2,4 @@
 /.playwright-cli/
 .env
 .env.local
+/supabase/.temp/

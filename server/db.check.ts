@@ -102,8 +102,22 @@ d2.leads.L1.notes = [{ at, who: 'Amit', text: 'New note' }, ...d2.leads.L1.notes
 d2.events[0].expenses = d2.events[0].expenses.slice(0, 1)
 writes.length = 0
 await s2.put('crm', JSON.stringify(d2))
-assert.deepEqual(writes.sort(), ['DELETE event_expenses', 'DELETE lead_notes', 'POST event_expenses', 'POST lead_notes', 'POST tasks'])
+// ...then bumps the data version (POST settings), so open tabs fetch again.
+assert.deepEqual(writes.sort(), ['DELETE event_expenses', 'DELETE lead_notes', 'POST event_expenses', 'POST lead_notes', 'POST settings', 'POST tasks'])
 assert.deepEqual(await store().get('crm', 'json'), JSON.parse(JSON.stringify(d2)))
+
+// A save that changes nothing writes nothing: the version stays, so open tabs keep getting 304.
+const rev = await store().get('rev', 'json')
+assert.ok(rev)
+const s3 = store()
+const d3 = await s3.get('crm', 'json')
+writes.length = 0
+await s3.put('crm', JSON.stringify(d3))
+assert.deepEqual(writes, [])
+assert.equal(await store().get('rev', 'json'), rev)
+// Sessions are not data anyone sees: no new version.
+await store().put('session:abc', JSON.stringify({ uid: 'u1', ver: 1 }), { expirationTtl: 60 })
+assert.equal(await store().get('rev', 'json'), rev)
 
 // A deleted task and event go from their tables; the event's expenses with it.
 d2.tasks = d2.tasks.filter((t) => t.id !== 'T2')

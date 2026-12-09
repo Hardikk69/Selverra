@@ -15,6 +15,9 @@
   // Owner login. ADMIN_PASSWORD is a secret (npx wrangler secret put ADMIN_PASSWORD), never in this file.
   "vars": {
     "ADMIN_EMAIL": "founder@selverrastudio.com",
-    "ADMIN_NAME": "Rushabh"
+    "ADMIN_NAME": "Rushabh",
+    // The Supabase Edge Function that runs the API (supabase/functions/api); /api/ is forwarded there.
+    "API_URL": "https://rpikqrelgvqlraegmmhf.supabase.co/functions/v1",
+    "API_REGION": "ap-south-1"
   }
 }

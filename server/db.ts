@@ -20,8 +20,10 @@ const PAGE = 1000
 
 function rest(url: string | undefined, secret: string | undefined) {
   const base = `${(url ?? '').replace(/\/+$/, '')}/rest/v1/`
+  let writes = 0
   const call = async (path: string, method = 'GET', body?: unknown, prefer?: string) => {
     if (!url || !secret) throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are not set')
+    if (method !== 'GET') writes++
     const headers: Record<string, string> = { apikey: secret, Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json' }
     if (prefer) headers.Prefer = prefer
     const r = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) })
@@ -36,6 +38,8 @@ function rest(url: string | undefined, secret: string | undefined) {
   const chunks = <T>(xs: T[], n: number) => Array.from({ length: Math.ceil(xs.length / n) }, (_, i) => xs.slice(i * n, i * n + n))
   const quoted = (vs: string[]) => encodeURIComponent(`(${vs.map((v) => `"${v.replace(/["\\]/g, '\\$&')}"`).join(',')})`)
   return {
+    /** How many writes this store has sent: a save that sent none changed nothing. */
+    writes: () => writes,
     /** `raw` gets each page's response text, for a snapshot no later edit of the rows can reach. */
     async select(table: string, query: string, raw?: string[]): Promise<Row[]> {
       const out: Row[] = []
@@ -345,6 +349,24 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
   const live = (r?: Row) => (r && Date.parse(r.expires_at) > Date.now() ? r : null)
   const eq = (v: string) => `eq.${encodeURIComponent(v)}`
 
+  /** Keys whose save changes what someone sees: a save that wrote anything bumps the data version. */
+  const DATA = new Set(['users', 'crm', 'meta', 'lead_numbers', 'scores'])
+
+  async function write(key: string, value: string, opts?: { expirationTtl?: number }) {
+    const v = JSON.parse(value)
+    if (key === 'users') return writeTable(STAFF, arr(v))
+    if (key === 'crm') return writeDoc(v)
+    if (key === 'meta') return writeMeta(v)
+    // Lead ids, oldest first: each one not numbered yet gets the next number from Postgres.
+    if (key === 'lead_numbers') return db.upsert('lead_numbers', arr(v.map((lead_id: string) => ({ lead_id }))), 'lead_id', 'ignore-duplicates')
+    if (key === 'scores') return writeTable(SCORES, Object.entries(v ?? {}).map(([leadId, s]) => ({ ...(s as Row), leadId })))
+    if (key.startsWith('session:'))
+      return db.upsert('sessions', [{ token_hash: await sha(key.slice(8)), user_id: v.uid, ver: v.ver, expires_at: expires(opts?.expirationTtl) }], 'token_hash')
+    if (key.startsWith('fail:'))
+      return db.upsert('login_failures', [{ email: key.slice(5), count: Number(v), expires_at: expires(opts?.expirationTtl) }], 'email')
+    await db.upsert('settings', [{ key, value: v }], 'key')
+  }
+
   return {
     async get(key) {
       if (key === 'users') return readTable(STAFF)
@@ -361,18 +383,10 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
       return (await db.select('settings', `&key=${eq(key)}`))[0]?.value ?? null
     },
     async put(key, value, opts) {
-      const v = JSON.parse(value)
-      if (key === 'users') return writeTable(STAFF, arr(v))
-      if (key === 'crm') return writeDoc(v)
-      if (key === 'meta') return writeMeta(v)
-      // Lead ids, oldest first: each one not numbered yet gets the next number from Postgres.
-      if (key === 'lead_numbers') return db.upsert('lead_numbers', arr(v.map((lead_id: string) => ({ lead_id }))), 'lead_id', 'ignore-duplicates')
-      if (key === 'scores') return writeTable(SCORES, Object.entries(v ?? {}).map(([leadId, s]) => ({ ...(s as Row), leadId })))
-      if (key.startsWith('session:'))
-        return db.upsert('sessions', [{ token_hash: await sha(key.slice(8)), user_id: v.uid, ver: v.ver, expires_at: expires(opts?.expirationTtl) }], 'token_hash')
-      if (key.startsWith('fail:'))
-        return db.upsert('login_failures', [{ email: key.slice(5), count: Number(v), expires_at: expires(opts?.expirationTtl) }], 'email')
-      await db.upsert('settings', [{ key, value: v }], 'key')
+      const before = db.writes()
+      await write(key, value, opts)
+      // A new data version, so open tabs know to fetch again (dataVersion, server/worker.ts).
+      if (DATA.has(key) && db.writes() !== before) await db.upsert('settings', [{ key: 'rev', value: crypto.randomUUID() }], 'key')
     },
     async delete(key) {
       if (key.startsWith('session:')) await db.remove('sessions', `token_hash=${eq(await sha(key.slice(8)))}`)
