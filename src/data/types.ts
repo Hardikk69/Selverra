@@ -60,6 +60,8 @@ export interface Lead {
   event?: string
   /** Who referred them, as typed. */
   refBy?: string
+  /** Its number, shown as SLN-0001 (server/crm.ts numberLeads). Missing until the server has numbered it. */
+  no?: number
 }
 
 export interface Task {

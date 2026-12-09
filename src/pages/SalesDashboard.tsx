@@ -6,6 +6,8 @@ import type { Period } from '../components/ui'
 import { LEADS, OPEN_LEAD, periodLabel, TASKS, TODAY, VISITS, inPeriod } from '../data/store'
 import { STAGES, STAGE_COLOR, TASK_CHIP, type Role } from '../data/types'
 import { barWidth } from '../lib/format'
+import { periodFilter } from './Dashboard'
+import { presetLeadFilters } from './Leads'
 
 const HOUR = new Date().getHours()
 const GREETING = HOUR < 12 ? 'Good morning' : HOUR < 17 ? 'Good afternoon' : 'Good evening'
@@ -119,31 +121,46 @@ export default function SalesDashboard({
         aria-label="My numbers"
         className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]"
       >
-        <Card className="flex flex-col gap-2">
-          <span className="text-[13px] font-medium text-ink-mute">Today's plan</span>
-          <span className="text-[34px] font-bold tracking-[-0.02em]">
-            {doneCount} of {plan.length}
-          </span>
-          <Bar width={barWidth(doneCount, plan.length)} />
-          <span className="text-[13px] text-ink-soft">tasks done</span>
-        </Card>
+        <a
+          href="#/tasks"
+          onClick={(e) => {
+            e.preventDefault()
+            go('tasks')
+          }}
+          className="group block rounded-[14px] text-ink no-underline focus-visible:outline-2 focus-visible:outline-plum"
+        >
+          <Card className="flex h-full flex-col gap-2 transition-colors group-hover:border-plum">
+            <span className="text-[13px] font-medium text-ink-mute">Today's plan</span>
+            <span className="text-[34px] font-bold tracking-[-0.02em]">
+              {doneCount} of {plan.length}
+            </span>
+            <Bar width={barWidth(doneCount, plan.length)} />
+            <span className="text-[13px] text-ink-soft">tasks done</span>
+          </Card>
+        </a>
         <Stat
           label="Studio visits today"
           value={String(myVisits.length)}
           note={myVisits.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'}
           noteTone="soft"
+          onOpen={() => go('visits')}
         />
         <Stat
           label="Overdue follow-ups"
           value={String(overdue)}
           note={overdue ? 'Do these first' : 'All caught up'}
           noteTone={overdue ? 'bad' : 'good'}
+          onOpen={() => go('tasks')}
         />
         <Stat
           label={`Visits scheduled ${periodLabel(period)}`}
           value={String(visits)}
           note={`from ${mine.length} leads`}
           noteTone="soft"
+          onOpen={() => {
+            presetLeadFilters({ ...periodFilter(period), stage: 'Visit scheduled' })
+            go('leads')
+          }}
         />
       </section>
 

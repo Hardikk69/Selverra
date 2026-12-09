@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types server/crm.check.ts
 import assert from 'node:assert/strict'
 import type { MetaData } from './meta.ts'
-import { AUTO_RULES, applyOps, autoAssign, can, fillDoc, freshDoc as blankDoc, fromLeadSource, maskPhone, nightlySheet, scopeCrm, scopeFor, sheetTabs, viewDoc } from './crm.ts'
+import { AUTO_RULES, applyOps, autoAssign, can, fillDoc, freshDoc as blankDoc, fromLeadSource, leadNo, maskPhone, nightlySheet, numberLeads, scopeCrm, scopeFor, sheetTabs, viewDoc } from './crm.ts'
 
 // Automatic rules start off; the checks below run with every rule switched on.
 const freshDoc = (now?: Date) => {
@@ -27,6 +27,11 @@ const now = new Date('2026-12-05T05:30:00Z')
   assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '15:00', to: '17:00' } }], mira, now), 'Only the owner can block time.')
   assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '17:00', to: '15:00' } }], owner, now), 'Pick a start time before the end time.')
   assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '15:00', to: '17:00' } }], owner, now), null)
+  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's2', date: '2026-12-10', endDate: '2026-12-09', from: '09:00', to: '18:00' } }], owner, now), 'Pick an end date on or after the start date.')
+  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's2', date: '2026-12-10', endDate: '2026-12-12', from: '18:00', to: '09:00' } }], owner, now), null)
+  assert.equal(plain.slots.find((x) => x.id === 's2')?.endDate, '2026-12-12')
+  assert.equal(plain.slots.find((x) => x.id === 's2')?.by, owner.name)
+  assert.equal(applyOps(plain, [{ t: 'unslot', id: 's2' }], owner, now), null)
   assert.equal(viewDoc(plain, mira).slots.length, 1)
   assert.equal(viewDoc(plain, priya).slots.length, 0)
 }
@@ -221,8 +226,8 @@ const n = freshDoc()
 n.settings.sheet = { ...n.settings.sheet, auto: true, url: 'https://script.google.com/macros/s/abc/exec', last: '' }
 applyOps(n, [{ t: 'add', lead: { id: 'w1', name: 'Kavya', phone: '9876543210', campaign: 'Walk-in', source: 'Walk-in', created: '2026-12-05T06:00:00Z' } }], owner, now)
 applyOps(n, [{ t: 'lead', id: 'w1', patch: { stage: 'Purchased', purchase: { items: 'Ring', weight: '4g', amount: 30000, bill: 'B1' } } }], owner, now)
-const nt = sheetTabs(n)
-assert.deepEqual(nt.Leads[1].slice(0, 2), ['Kavya', '9876543210'])
+const nt = sheetTabs({ ...n, numbers: { w1: 5 } })
+assert.deepEqual(nt.Leads[1].slice(0, 3), ['SLN-0005', 'Kavya', '9876543210'])
 assert.deepEqual(nt.Purchases[1].slice(0, 1).concat(nt.Purchases[1][6]), ['Kavya', 30000])
 const kv = new Map<string, string>([['crm', JSON.stringify(n)]])
 const store = { get: async (k: string) => (kv.has(k) ? JSON.parse(kv.get(k)!) : null), put: async (k: string, v: string) => void kv.set(k, v) }
@@ -299,4 +304,46 @@ console.log('stage bar call ok')
   assert.equal(pd.leads.B1.purchase!.amount, 50000)
   assert.equal(applyOps(pd, [{ t: 'lead', id: 'B1', patch: { purchase: { items: 'Chain', weight: '', amount: 0, bill: '' } } }], owner, now), 'Enter what they bought and the amount.')
   console.log('sale price ok')
+}
+
+// Lead numbers: oldest first, Meta and manual leads share one sequence, a number never changes or repeats.
+{
+  const rows = new Map<string, number>()
+  let next = 1
+  // Stand-in for the lead_numbers table: identity column, insert ignores ids already numbered.
+  const store = {
+    get: async () => Object.fromEntries(rows),
+    put: async (_k: string, v: string) => void (JSON.parse(v) as string[]).forEach((id) => rows.has(id) || rows.set(id, next++)),
+  }
+  const nd = blankDoc(new Date('2026-12-01T00:00:00Z'))
+  nd.added = [{ id: 'crm-b', name: 'Hand', created: '2026-12-02T10:00:00Z' }]
+  const m = { leads: [{ id: 'fb-a', created_time: '2026-12-01T09:00:00Z', field_data: [] }], ads: [], adsets: [], campaigns: [], social: [] } as unknown as MetaData
+  const first = await numberLeads(store, nd, m)
+  assert.deepEqual(first, { 'fb-a': 1, 'crm-b': 2 })
+  nd.added.push({ id: 'crm-c', name: 'Later', created: '2026-12-03T10:00:00Z' })
+  // Two requests at once: both see crm-c missing, it still gets one number.
+  const [x, y] = await Promise.all([numberLeads(store, nd, m), numberLeads(store, nd, m)])
+  assert.equal(x['crm-c'], 3)
+  assert.equal(y['crm-c'], 3)
+  assert.equal(new Set(rows.values()).size, rows.size)
+  assert.equal(leadNo(7), 'SLN-0007')
+  assert.equal(leadNo(12345), 'SLN-12345')
+  assert.equal(leadNo(undefined), '')
+  console.log('lead numbers ok')
+}
+
+// Tasks carry who gave them and when; only a new task or a change of person restamps it.
+{
+  const td = blankDoc(new Date('2026-12-01T00:00:00Z'))
+  const t = { id: 'T1', type: 'Call', title: 'Call Asha', rep: 'Priya', done: false, date: '2026-12-05', at: '10:00' }
+  assert.equal(applyOps(td, [{ t: 'task', task: { ...t, by: 'Faker', givenAt: '2020-01-01T00:00:00.000Z' } }], owner, now), null)
+  assert.equal(td.tasks[0].by, owner.name)
+  assert.equal(td.tasks[0].givenAt, now.toISOString())
+  const later = new Date(now.getTime() + 60e3)
+  assert.equal(applyOps(td, [{ t: 'task', task: { ...td.tasks[0], done: true } }], priya, later), null)
+  assert.equal(td.tasks[0].by, owner.name)
+  assert.equal(td.tasks[0].givenAt, now.toISOString())
+  assert.equal(applyOps(td, [{ t: 'task', task: { ...td.tasks[0], rep: 'Ravi' } }], owner, later), null)
+  assert.equal(td.tasks[0].givenAt, later.toISOString())
+  console.log('task given-by ok')
 }

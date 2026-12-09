@@ -10,7 +10,7 @@ import { Modal } from '../components/LeadIO'
 import { SESSION } from '../data/auth'
 import { can, CATEGORIES, DOC, purchasesOf, samePerson, save, useCrm } from '../data/db'
 import { CopilotCard, KeyDateRows, WishlistCard } from '../components/LeadModules'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, managerOf, managers, scoreOf, aiChecks, waLink } from '../data/store'
+import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, managerOf, managers, scoreOf, aiChecks, waLink, leadNo } from '../data/store'
 import { COLLECTIONS, STAGE_COLOR, TEMP_PILL, type Lead, type Stage } from '../data/types'
 
 /** The stages a lead walks through in order. The rest are outcomes, shown apart. */
@@ -244,6 +244,7 @@ function LeadView({ L, go }: Props & { L: Lead }) {
               </span>
             </div>
             <p className="m-0 text-sm text-ink-soft">
+              {L.no ? <span className="font-mono">{leadNo(L.no)} · </span> : null}
               {L.phone} · {L.collection}
             </p>
           </div>

@@ -44,8 +44,8 @@ function rest(url: string | undefined, secret: string | undefined) {
         if (page.length < PAGE) return out
       }
     },
-    async upsert(table: string, rows: Row[], onConflict: string) {
-      for (const c of chunks(rows, 500)) await call(`${table}?on_conflict=${onConflict}`, 'POST', c, 'resolution=merge-duplicates,return=minimal')
+    async upsert(table: string, rows: Row[], onConflict: string, resolution = 'merge-duplicates') {
+      for (const c of chunks(rows, 500)) await call(`${table}?on_conflict=${onConflict}`, 'POST', c, `resolution=${resolution},return=minimal`)
     },
     async removeIn(table: string, column: string, values: string[]) {
       for (const c of chunks(values, 50)) await call(`${table}?${column}=in.${quoted(c)}`, 'DELETE')
@@ -333,6 +333,8 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
       if (key === 'users') return readTable(STAFF)
       if (key === 'crm') return readDoc()
       if (key === 'meta') return readMeta()
+      // Lead id -> its number (lead_numbers in supabase/schema.sql).
+      if (key === 'lead_numbers') return Object.fromEntries((await db.select('lead_numbers', '&order=no.asc')).map((r) => [r.lead_id, Number(r.no)]))
       if (key === 'scores') return Object.fromEntries((await readTable(SCORES)).map(({ leadId, ...s }) => [leadId, s]))
       if (key.startsWith('session:')) {
         const r = live((await db.select('sessions', `&token_hash=${eq(await sha(key.slice(8)))}`))[0])
@@ -346,6 +348,8 @@ export function supabaseStore(url: string | undefined, secret: string | undefine
       if (key === 'users') return writeTable(STAFF, arr(v))
       if (key === 'crm') return writeDoc(v)
       if (key === 'meta') return writeMeta(v)
+      // Lead ids, oldest first: each one not numbered yet gets the next number from Postgres.
+      if (key === 'lead_numbers') return db.upsert('lead_numbers', arr(v.map((lead_id: string) => ({ lead_id }))), 'lead_id', 'ignore-duplicates')
       if (key === 'scores') return writeTable(SCORES, Object.entries(v ?? {}).map(([leadId, s]) => ({ ...(s as Row), leadId })))
       if (key.startsWith('session:'))
         return db.upsert('sessions', [{ token_hash: await sha(key.slice(8)), user_id: v.uid, ver: v.ver, expires_at: expires(opts?.expirationTtl) }], 'token_hash')

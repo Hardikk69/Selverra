@@ -9,6 +9,7 @@ import { DOC, purchasesOf, useCrm } from '../data/db'
 import { LEADS, OPEN_EVENT, OPEN_LEAD, TASKS, TODAY, VISITS, dayIso, saveTasks } from '../data/store'
 import { STAGE_COLOR, TASK_CHIP, type Lead, type Task } from '../data/types'
 import { inr } from '../lib/format'
+import { presetLeadFilters } from './Leads'
 import { eventTotals, type Ev } from '../data/events'
 
 const HOUR = new Date().getHours()
@@ -18,6 +19,11 @@ const CATS = ['Ultra HNI', 'HNI', 'Regular'] as const
 
 export default function BdmDashboard({ go }: { go: (r: Route) => void }) {
   useCrm()
+  /** Opens Leads filtered to a card's leads. */
+  const openLeads = (f: { stage?: string }) => {
+    presetLeadFilters(f)
+    go('leads')
+  }
   const [toast, setToast] = useState<string | null>(null)
   const me = SESSION.user!
   const preview = me.role !== 'bdm'
@@ -71,15 +77,16 @@ export default function BdmDashboard({ go }: { go: (r: Route) => void }) {
       </PageHead>
 
       <section aria-label="HNI numbers" className="grid gap-4 [grid-template-columns:repeat(auto-fit,minmax(200px,1fr))]">
-        <Stat label="HNI & Ultra HNI leads" value={String(hni.length)} note={`${rows[0].leads} Ultra HNI · ${rows[1].leads} HNI`} noteTone="soft" />
+        <Stat label="HNI & Ultra HNI leads" value={String(hni.length)} note={`${rows[0].leads} Ultra HNI · ${rows[1].leads} HNI`} noteTone="soft" onOpen={() => openLeads({})} />
         <Stat
           label="Waiting on you"
           value={String(waiting.length)}
           note={waiting.length ? 'Unassigned or not contacted' : 'All contacted'}
           noteTone={waiting.length ? 'bad' : 'good'}
+          onOpen={() => openLeads({ stage: 'New lead' })}
         />
-        <Stat label="HNI studio visits today" value={String(hniVisits.length)} note={hniVisits.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'} noteTone="soft" />
-        <Stat label="HNI sales value" value={inr(rows[0].value + rows[1].value)} note={`${rows[0].sales + rows[1].sales} bought`} noteTone="good" />
+        <Stat label="HNI studio visits today" value={String(hniVisits.length)} note={hniVisits.map((v) => `${v.name} at ${v.time}`).join(' · ') || 'None booked'} noteTone="soft" onOpen={() => go('visits')} />
+        <Stat label="HNI sales value" value={inr(rows[0].value + rows[1].value)} note={`${rows[0].sales + rows[1].sales} bought`} noteTone="good" onOpen={() => openLeads({ stage: 'Purchased' })} />
       </section>
 
       <div className="flex flex-wrap items-start gap-4">

@@ -101,6 +101,8 @@ export type Doc = {
   events: Row[]
   /** The owner's busy times on the Calendar: { id, date, from, to, note }. Only the owner and managers see them. */
   slots: Row[]
+  /** Lead id -> its number, shown as SLN-0001 (lead_numbers table). Filled when the doc is sent, never saved with it. */
+  numbers?: Record<string, number>
 }
 
 export type Op =
@@ -557,7 +559,9 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       // Editing a task (anything but ticking it off) is for the owner, and for managers the owner allows.
       const edited = was && (['date', 'at', 'title', 'type', 'context', 'rep', 'urgent', 'leadId'] as const).some((k) => (was[k] ?? '') !== (t[k] ?? ''))
       if (edited && !can(user, 'tasks.edit', s)) return 'You are not allowed to edit tasks.'
-      const clean = { ...t, title: clip(t.title, 300), context: clip(t.context, 300) }
+      // Who gave it and when, for the bell: stamped here, so nobody can give a task in someone else's name.
+      const given = !was || was.rep !== t.rep
+      const clean = { ...t, title: clip(t.title, 300), context: clip(t.context, 300), by: given ? user.name : was?.by, givenAt: given ? at : was?.givenAt }
       if (i >= 0) doc.tasks[i] = clean
       else doc.tasks.push(clean)
     } else if (op.t === 'untask') {
@@ -587,8 +591,13 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       const v = op.slot ?? {}
       if (typeof v.id !== 'string' || !v.id) return 'That time has no id.'
       if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v.date))) return 'Pick the date.'
-      if (!/^\d{2}:\d{2}$/.test(String(v.from)) || !/^\d{2}:\d{2}$/.test(String(v.to)) || v.to <= v.from) return 'Pick a start time before the end time.'
-      const clean = { id: v.id, date: v.date, from: v.from, to: v.to, note: clip(v.note, 200) }
+      // endDate: the last day of a busy time that runs over several days; empty = the same day.
+      const end = v.endDate && v.endDate !== v.date ? String(v.endDate) : ''
+      if (end && !/^\d{4}-\d{2}-\d{2}$/.test(end)) return 'Pick the end date.'
+      if (end && end < v.date) return 'Pick an end date on or after the start date.'
+      if (!/^\d{2}:\d{2}$/.test(String(v.from)) || !/^\d{2}:\d{2}$/.test(String(v.to)) || `${end || v.date}T${v.to}` <= `${v.date}T${v.from}`)
+        return 'Pick a start time before the end time.'
+      const clean = { id: v.id, date: v.date, ...(end ? { endDate: end } : {}), from: v.from, to: v.to, note: clip(v.note, 200), by: user.name }
       const i = doc.slots.findIndex((x) => x.id === v.id)
       if (i >= 0) doc.slots[i] = clean
       else doc.slots.push(clean)
@@ -819,10 +828,30 @@ const json = (status: number, body: unknown) =>
 export const loadDoc = async (store: Store) => fillDoc(await store.get('crm', 'json'))
 const saveDoc = (store: Store, doc: Doc) => store.put('crm', JSON.stringify(doc))
 
-/** Auto-assign pass, for the cron and for each page load. */
+/** A lead's number as people see it: SLN-0007. */
+export const leadNo = (no?: number) => (no ? `SLN-${String(no).padStart(4, '0')}` : '')
+
+/**
+ * Numbers every lead that has none yet, oldest first, and returns lead id -> number. Postgres hands the
+ * numbers out (an identity column), so Meta leads and leads added by hand never share one.
+ */
+export async function numberLeads(store: Store, doc: Doc, m?: MetaData | null): Promise<Record<string, number>> {
+  const have: Record<string, number> = (await store.get('lead_numbers', 'json')) ?? {}
+  const missing = leadList(doc, m)
+    .filter((l) => !have[l.id])
+    .sort((a, b) => (a.created ?? '').localeCompare(b.created ?? ''))
+    .map((l) => l.id)
+  if (!missing.length) return have
+  await store.put('lead_numbers', JSON.stringify(missing))
+  return (await store.get('lead_numbers', 'json')) ?? have
+}
+
+/** Auto-assign and numbering pass, for the cron and for each page load. */
 export async function tick(store: Store, m: MetaData | null | undefined, staff: { name: string; role: string; active: boolean; campaigns?: string[] }[]) {
   const doc = await loadDoc(store)
   if (autoAssign(doc, m, staff)) await saveDoc(store, doc)
+  // Before supabase/schema.sql adds lead_numbers, leads just show no number.
+  doc.numbers = await numberLeads(store, doc, m).catch(() => undefined)
   return doc
 }
 
@@ -846,6 +875,8 @@ export async function handleCrm(
     const err = applyOps(doc, body.ops, user)
     if (err) return json(403, { error: err, doc: viewDoc(await loadDoc(store), user) })
     await saveDoc(store, doc)
+    // A lead added by hand gets its number now, not at the next refresh.
+    if (body.ops.some((o: Op) => o?.t === 'add')) doc.numbers = await numberLeads(store, doc).catch(() => undefined)
     return json(200, viewDoc(doc, user))
   }
   if (pathname === '/api/sheet' && req.method === 'POST') {
@@ -906,6 +937,7 @@ export function sheetTabs(doc: Doc, m?: MetaData | null): Record<string, unknown
         stage: stageOf(doc, x.id),
         rep: repOf(doc, x.id),
         category: e.category ?? '',
+        no: leadNo(doc.numbers?.[x.id]),
       }]
     }),
   )
@@ -914,8 +946,8 @@ export function sheetTabs(doc: Doc, m?: MetaData | null): Record<string, unknown
   if (on('leads'))
     for (const l of leads.values())
       (tabs[tab(sh.layout === 'campaign' ? l.campaign : sh.layout === 'rep' ? l.rep : 'Leads')] ??= [
-        ['Name', 'Phone', 'Email', 'Campaign', 'Source', 'Arrived', 'Stage', 'Salesperson', 'Category'],
-      ]).push([l.name, l.phone, l.email, l.campaign, l.source, l.created, l.stage, l.rep, l.category])
+        ['Lead no.', 'Name', 'Phone', 'Email', 'Campaign', 'Source', 'Arrived', 'Stage', 'Salesperson', 'Category'],
+      ]).push([l.no, l.name, l.phone, l.email, l.campaign, l.source, l.created, l.stage, l.rep, l.category])
   const edits = Object.entries(doc.leads)
   if (on('purchases'))
     tabs.Purchases = [
@@ -955,5 +987,6 @@ export async function nightlySheet(store: Store, m: MetaData | null | undefined,
   if ((await store.get('sheet.nightly', 'json')) === today || now.getTime() - new Date(sh.last || 0).getTime() < 2 * 3600e3) return
   // One try a night: a sheet that refuses is logged once in the history, not every 10 minutes.
   await store.put('sheet.nightly', JSON.stringify(today))
+  doc.numbers = await numberLeads(store, doc, m).catch(() => undefined)
   await postSheet(store, sheetTabs(doc, m), 'Nightly backup')
 }

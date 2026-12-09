@@ -2,6 +2,8 @@
 // sync status) before the app renders; data/db.ts lays the CRM doc (stages, owners,
 // tasks, visits, purchases) over them.
 import type { Score } from '../../server/score'
+import { leadNo } from '../../server/crm.ts'
+export { leadNo }
 import type { AdSet, Campaign, Lead, Stage, Task } from './types'
 
 /** A preset, or a custom range as 'YYYY-MM-DD~YYYY-MM-DD' (either end may be empty). */
@@ -74,8 +76,8 @@ export const SYNC = {
 export const OPEN_CAMPAIGN = { id: '' }
 export const OPEN_LEAD = { id: '' }
 export const OPEN_EVENT = { id: '' }
-/** Salesperson the Tasks page's quick add starts assigned to; set by "+ Task" on the team dashboard. */
-export const TASK_FOR = { rep: '' }
+/** Salesperson the Tasks page's quick add starts assigned to ("+ Task" on the team dashboard), and whose tasks it opens on. */
+export const TASK_FOR = { rep: '', whose: '' }
 
 const PERIOD_LABEL: Record<string, string> = {
   today: 'today',
@@ -150,11 +152,11 @@ export const phoneKey = (p: string) => p.replace(/\D/g, '').slice(-10)
 
 /** The columns of an export, and one lead as a row. */
 export const EXPORT_COLUMNS = [
-  'Name', 'Meta name', 'Phone', 'Email', 'Source', 'Campaign', 'Ad set', 'Collection',
+  'Lead no.', 'Name', 'Meta name', 'Phone', 'Email', 'Source', 'Campaign', 'Ad set', 'Collection',
   'Stage', 'Status', 'Salesperson', 'Received', 'Next step', 'Form answers', 'Messages', 'AI genuineness',
 ]
 export const leadRow = (l: Lead) => [
-  l.name, l.metaName, l.phone === 'No phone' ? '' : l.phone, l.email, l.source, l.campaign,
+  leadNo(l.no), l.name, l.metaName, l.phone === 'No phone' ? '' : l.phone, l.email, l.source, l.campaign,
   l.adset === '—' ? '' : l.adset, l.collection === '—' ? '' : l.collection, l.stage,
   l.status, l.rep, new Date(l.created).toLocaleString('en-IN'), l.next,
   l.answers.map(([q, a]) => `${q}: ${a}`).join('\n'),

@@ -22,6 +22,7 @@ export type CatalogueItem = {
 export type LeadProfile = {
   birthday?: string
   anniversary?: string
+  /** Old field, folded into anniversary (the same date): read only, never set. */
   weddingDate?: string
   occasion?: string
   budget?: string
@@ -369,12 +370,8 @@ export function updateProfile(leadId: string, leadName: string, patch: Partial<L
   const prev = getProfile(leadId)
   const next = { ...prev, ...patch }
   state = { ...state, profiles: { ...state.profiles, [leadId]: next } }
-  if (patch.birthday || patch.anniversary || patch.weddingDate) {
-    const label = patch.birthday
-      ? `Birthday (${patch.birthday})`
-      : patch.anniversary
-        ? `Anniversary (${patch.anniversary})`
-        : `Wedding (${patch.weddingDate})`
+  if (patch.birthday || patch.anniversary) {
+    const label = patch.birthday ? `Birthday (${patch.birthday})` : `Anniversary (${patch.anniversary})`
     state = {
       ...state,
       activity: [

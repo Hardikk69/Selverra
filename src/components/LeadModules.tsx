@@ -175,11 +175,12 @@ export function WishlistCard({ lead }: { lead: Lead }) {
   )
 }
 
-/** Birthday, anniversary and wedding date as rows of the contact card; each saved date books a reminder 14 days before. */
+/** Birthday and anniversary as rows of the contact card; each saved date books a reminder 14 days before and shows on the Calendar every year. */
 export function KeyDateRows({ lead, onToast, editable }: { lead: Lead; onToast: (msg: string) => void; editable: boolean }) {
   const profile = getProfile(lead.id)
-  const saveOccasion = (field: 'birthday' | 'anniversary' | 'weddingDate', label: string, val: string) => {
-    updateProfile(lead.id, lead.name, { [field]: val }, lead.rep)
+  const saveOccasion = (field: 'birthday' | 'anniversary', label: string, val: string) => {
+    // The anniversary replaces the old wedding-date field: saving it clears that.
+    updateProfile(lead.id, lead.name, field === 'anniversary' ? { anniversary: val, weddingDate: '' } : { [field]: val }, lead.rep)
     if (val) {
       const rem = scheduleOccasionTask(lead.name, label, val, lead.rep)
       onToast(rem ? `${label} saved. Reminder task scheduled for ${rem}.` : `${label} saved.`)
@@ -190,8 +191,7 @@ export function KeyDateRows({ lead, onToast, editable }: { lead: Lead; onToast: 
       {(
         [
           ['birthday', 'Birthday', profile.birthday ?? ''],
-          ['anniversary', 'Anniversary', profile.anniversary ?? ''],
-          ['weddingDate', 'Wedding date', profile.weddingDate ?? ''],
+          ['anniversary', 'Anniversary', profile.anniversary || profile.weddingDate || ''],
         ] as const
       ).map(([field, label, val]) => (
         <div key={field} className="grid items-center gap-3 border-t border-line-soft py-2.5 [grid-template-columns:minmax(110px,150px)_1fr_auto]">

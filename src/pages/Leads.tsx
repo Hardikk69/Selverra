@@ -14,7 +14,7 @@ import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
 import { AiBadge, Avatar, Card, Collapsible, DayInput, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
 import { can, CATEGORIES, DOC, previewSees, samePerson, save, useCrm } from '../data/db'
 import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
-import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, reportsTo, waLink, type LeadFilters } from '../data/store'
+import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, reportsTo, waLink, leadNo, type LeadFilters } from '../data/store'
 import { SESSION } from '../data/auth'
 import {
   COLLECTIONS,
@@ -38,7 +38,9 @@ const searchHit = (l: Lead, needle: string) =>
   l.name.toLowerCase().includes(needle) ||
   l.metaName.toLowerCase().includes(needle) ||
   l.phone.toLowerCase().includes(needle) ||
-  l.source.toLowerCase().includes(needle)
+  l.source.toLowerCase().includes(needle) ||
+  // "sln-12", "SLN-0012" and "12" all find SLN-0012.
+  (!!l.no && (leadNo(l.no).toLowerCase().includes(needle) || needle.replace(/^sln-?0*/, '') === String(l.no)))
 
 /** useState kept in sessionStorage, so filters survive opening a lead, switching views and reloading the tab. */
 function useKept<T extends object>(key: string, init: T) {
@@ -320,6 +322,7 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
             <span className="text-xs text-ink-soft">Meta: {l.metaName}</span>
           ) : null}
           <span className="text-xs text-ink-mute">
+            {l.no ? <span className="mr-1.5 font-mono text-ink-soft">{leadNo(l.no)}</span> : null}
             {l.phone}
             {/\d{10}/.test(l.phone.replace(/\D/g, '')) ? (
               <a href={waLink(l.phone)} target="_blank" rel="noreferrer" className="ml-1.5 font-semibold text-plum">
@@ -443,7 +446,7 @@ const KanbanCard = memo(function KanbanCard({
         e.dataTransfer.effectAllowed = 'move'
       }}
       onDragEnd={onDragEnd}
-      className="flex min-w-0 cursor-grab flex-col gap-2 rounded-xl border border-[#E2DCD8] bg-surface p-3 active:cursor-grabbing"
+      className="flex min-w-0 shrink-0 cursor-grab flex-col gap-2 rounded-xl border border-[#E2DCD8] bg-surface p-3 [overflow-wrap:anywhere] active:cursor-grabbing"
     >
       <div className="flex items-start justify-between gap-2">
         <a
@@ -462,6 +465,7 @@ const KanbanCard = memo(function KanbanCard({
         <Pill tone={TEMP_PILL[k.status]}>{k.status}</Pill>
       </div>
       <span className="text-xs break-words text-ink-mute">
+        {k.no ? <span className="font-mono text-ink-soft">{leadNo(k.no)} · </span> : null}
         {k.collection} · {k.source}
       </span>
       <AiBadge s={score} />
@@ -737,8 +741,10 @@ export function LeadsKanban({ go }: { go: (r: Route) => void }) {
 
       <FilterBar bar={bar} />
 
-      <div className="overflow-x-auto pb-2">
-        <div className="flex min-w-max items-stretch gap-3">
+      {/* Board height is fixed to the screen and each column scrolls on its own, so the sideways
+          scrollbar always sits in view instead of below the longest column. */}
+      <div className="max-w-full min-w-0 overflow-x-auto pb-2">
+        <div className="flex h-[calc(100vh-13rem)] min-h-[420px] w-max items-stretch gap-3">
           {STAGES.map((stage) => {
             const cards = byStage[stage]
             const limit = limits[stage] ?? KANBAN_BATCH
@@ -757,11 +763,11 @@ export function LeadsKanban({ go }: { go: (r: Route) => void }) {
                   if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null)
                 }}
                 onDrop={drop(stage)}
-                className={`box-border flex min-h-[60vh] w-[264px] shrink-0 flex-col gap-2.5 rounded-[14px] bg-well p-3 ${
+                className={`box-border flex h-full w-[264px] shrink-0 flex-col gap-2.5 overflow-y-auto overscroll-contain rounded-[14px] bg-well p-3 ${
                   over === stage ? 'outline-2 outline-dashed outline-rail' : ''
                 }`}
               >
-                <div className="flex items-center gap-2 px-1 pt-0.5 pb-1">
+                <div className="sticky -top-3 z-[1] -mx-3 -mt-3 flex shrink-0 items-center gap-2 bg-well px-4 pt-3.5 pb-1">
                   <span
                     aria-hidden="true"
                     className="h-2.5 w-2.5 rounded-[3px]"
@@ -790,7 +796,7 @@ export function LeadsKanban({ go }: { go: (r: Route) => void }) {
                     onClick={() =>
                       setLimits((p) => ({ ...p, [stage]: (p[stage] ?? KANBAN_BATCH) + KANBAN_BATCH }))
                     }
-                    className="min-h-9 cursor-pointer rounded-xl border border-[#DCD5D1] bg-surface px-3 text-xs font-semibold text-ink-soft hover:bg-[#FAF8F7]"
+                    className="min-h-9 shrink-0 cursor-pointer rounded-xl border border-[#DCD5D1] bg-surface px-3 text-xs font-semibold text-ink-soft hover:bg-[#FAF8F7]"
                   >
                     Show {Math.min(KANBAN_BATCH, remaining)} more ({remaining} left)
                   </button>

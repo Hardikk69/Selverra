@@ -3,8 +3,9 @@ import { ChevronLeft, ChevronRight } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import { Card, Collapsible, DayInput, PageHead, Segmented, Select, Toast } from '../components/ui'
 import { SESSION } from '../data/auth'
-import { DOC, save, useCrm } from '../data/db'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, saveTasks, taskWhen } from '../data/store'
+import { getProfile, useCrmStore } from '../data/crm'
+import { DOC, save, slotHours, slotOn, useCrm, type Slot } from '../data/db'
+import { LEADS, MEMBERS, OPEN_LEAD, SALESPEOPLE, TASKS, saveTasks, taskWhen } from '../data/store'
 import { STAGES, TASK_CHIP, type Task, type TaskType } from '../data/types'
 
 const NOW = new Date()
@@ -56,7 +57,12 @@ const LAYERS: { id: string; label: string; types?: TaskType[] }[] = [
   { id: 'tasks', label: 'Follow-ups & tasks', types: ['Follow-up', 'Other'] },
   { id: 'future', label: 'Future contact', types: ['Future contact'] },
   { id: 'leads', label: 'New leads count' },
+  { id: 'busy', label: 'Owner busy time' },
+  { id: 'dates', label: 'Birthdays & anniversaries' },
 ]
+
+/** A client's birthday or anniversary, repeating every year on its month and day. */
+type KeyDate = { leadId: string; name: string; rep: string; kind: 'Birthday' | 'Anniversary'; md: string; year: string }
 
 const MONTH_FMT = new Intl.DateTimeFormat('en-GB', { month: 'long', year: 'numeric' })
 const DAY_FULL_FMT = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })
@@ -74,11 +80,10 @@ function rangeOf(date: string, from: string, to: string): [string, string] {
   return ['', '']
 }
 
-type Slot = { id: string; date: string; from: string; to: string; note: string }
-
 export default function Calendar({ go }: { go: (r: Route) => void }) {
   // Rebuilt on every CRM change, so leads added this session count and filter too.
   const v = useCrm()
+  const mods = useCrmStore()
   const { NEW_LEADS, byLead } = useMemo(() => {
     /** Per-day new-lead counts, keyed by local YYYY-MM-DD; days left out had none. */
     const NEW_LEADS = new Map<string, number>()
@@ -92,6 +97,17 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
     const byLead = (t: Task) => (t.leadId ? ids.get(t.leadId) : undefined) ?? names.get(t.lead)
     return { NEW_LEADS, byLead }
   }, [v])
+  /** Birthdays and anniversaries saved on the leads this user sees (lead page → contact card). */
+  const keyDates = useMemo(() => {
+    const out: KeyDate[] = []
+    for (const l of LEADS) {
+      const p = getProfile(l.id)
+      const c = DOC.leads[l.id]?.contact
+      for (const [kind, d] of [['Birthday', p.birthday || c?.birthday], ['Anniversary', p.anniversary || p.weddingDate || c?.anniversary]] as const)
+        if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) out.push({ leadId: l.id, name: l.name, rep: l.rep, kind, md: d.slice(5), year: d.slice(0, 4) })
+    }
+    return out
+  }, [v, mods])
   const [toast, setToast] = useState<string | null>(null)
   const [view, setView] = useState<'month' | 'week' | 'day'>('month')
   const [cursor, setCursor] = useState(TODAY)
@@ -106,15 +122,21 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
   const owner = SESSION.user?.role === 'owner'
   // The owner's busy times: the owner sets them, managers see them to book client visits around them.
   const slots = DOC.slots as Slot[]
+  /** Older busy times carry no name: they were the owner's. */
+  const ownerName = MEMBERS.find((m) => m.role === 'Owner')?.name || (owner ? SESSION.user!.name : 'Owner')
   const [blocking, setBlocking] = useState<Slot | null>(null)
-  const slotsOn = (key: string) => slots.filter((x) => x.date === key).sort((a, b) => a.from.localeCompare(b.from))
+  const inRange = (key: string) => (!lo || key >= lo) && (!hi || key <= hi)
+  const slotsOn = (key: string) =>
+    off.busy || !inRange(key) ? [] : slots.filter((x) => slotOn(x, key)).sort((a, b) => slotHours(a, key).localeCompare(slotHours(b, key)))
+  const datesOn = (key: string) =>
+    off.dates || !inRange(key) ? [] : keyDates.filter((k) => k.md === key.slice(5) && (f.rep === 'All' || k.rep === f.rep))
   const saveSlot = (e: React.FormEvent) => {
     e.preventDefault()
     if (!blocking) return
     const err = save([{ t: 'slot', slot: blocking }])
     if (err) return setToast(err)
     setBlocking(null)
-    setToast(`Reserved ${blocking.from}–${blocking.to}. Managers see it on their calendar.`)
+    setToast(`Reserved ${blocking.date} ${blocking.from} – ${blocking.endDate || blocking.date} ${blocking.to}. Managers see it on their calendar.`)
   }
   const [over, setOver] = useState<string | null>(null)
 
@@ -360,10 +382,19 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
                     {slotsOn(key).map((x) => (
                       <span
                         key={x.id}
-                        title={`Owner busy ${x.from}–${x.to}${x.note ? ` · ${x.note}` : ''}`}
+                        title={`${x.by || ownerName} busy ${slotHours(x, key)}${x.note ? ` · ${x.note}` : ''}`}
                         className="block truncate rounded border border-dashed border-[#B8AEA9] bg-[repeating-linear-gradient(135deg,#F3F0EE_0_4px,#E9E4E1_4px_8px)] px-1 py-0.5 text-[10px] font-semibold text-ink-soft"
                       >
-                        Busy {x.from}–{x.to}
+                        {x.by || ownerName} · {slotHours(x, key)}
+                      </span>
+                    ))}
+                    {datesOn(key).map((k) => (
+                      <span
+                        key={k.leadId + k.kind}
+                        title={`${k.name}'s ${k.kind.toLowerCase()}`}
+                        className="block truncate rounded bg-[#FBEFD9] px-1 py-0.5 text-[10px] font-semibold text-[#7A5A1F]"
+                      >
+                        {k.kind === 'Birthday' ? '🎂' : '💍'} {k.name}
                       </span>
                     ))}
                     {shown.map((t) => (
@@ -408,13 +439,34 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
           </header>
 
           <div className="no-bar min-h-0 flex-1 overflow-y-auto overscroll-contain">
+          {datesOn(selected).map((k) => (
+            <article key={k.leadId + k.kind} className="flex items-start border-t border-line-soft py-2.5">
+              <span className="w-[66px] shrink-0 pt-0.5 pr-3 text-[11px] font-semibold text-ink-soft">All day</span>
+              <div className="flex min-w-0 flex-col gap-1 border-l border-line-soft pl-3">
+                <span className="w-fit rounded bg-[#FBEFD9] px-1.5 py-0.5 text-[10px] font-semibold text-[#7A5A1F]">{k.kind}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    OPEN_LEAD.id = k.leadId
+                    go('lead')
+                  }}
+                  className="w-fit cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] font-semibold text-ink"
+                >
+                  {k.name}
+                </button>
+                <span className="text-[11px] text-ink-mute">
+                  Since {k.year} · {k.rep}
+                </span>
+              </div>
+            </article>
+          ))}
           {slotsOn(selected).map((x) => (
             <article key={x.id} className="flex items-start border-t border-line-soft py-2.5">
-              <span className="w-[66px] shrink-0 pt-0.5 pr-3 text-[11px] font-semibold text-ink-soft">{x.from}</span>
+              <span className="w-[66px] shrink-0 pt-0.5 pr-3 text-[11px] font-semibold text-ink-soft">{slotHours(x, selected).replace(/–.*/, '')}</span>
               <div className="flex min-w-0 flex-col gap-1 border-l border-dashed border-[#B8AEA9] pl-3">
-                <span className="w-fit rounded bg-[#EFEEED] px-1.5 py-0.5 text-[10px] font-semibold text-[#52504D]">Owner busy</span>
+                <span className="w-fit rounded bg-[#EFEEED] px-1.5 py-0.5 text-[10px] font-semibold text-[#52504D]">{x.by || ownerName} busy</span>
                 <span className="text-[13px] font-semibold text-ink">
-                  {x.from}–{x.to}
+                  {x.endDate && x.endDate !== x.date ? `${x.date} ${x.from} – ${x.endDate} ${x.to}` : `${x.from}–${x.to}`}
                   {x.note ? ` · ${x.note}` : ''}
                 </span>
                 {owner ? (
@@ -431,33 +483,45 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
                     </button>
                   </span>
                 ) : (
-                  <span className="text-[11px] text-ink-mute">Book client visits for the owner outside this time.</span>
+                  <span className="text-[11px] text-ink-mute">Book client visits for {x.by || ownerName} outside this time.</span>
                 )}
               </div>
             </article>
           ))}
           {owner && blocking ? (
             <form onSubmit={saveSlot} className="flex flex-wrap items-end gap-1.5 border-t border-line-soft py-3">
-              <span className="w-full text-xs font-semibold text-ink">Reserve my time slot · only managers see it</span>
+              <span className="w-full text-xs font-semibold text-ink">Reserve my time ({SESSION.user!.name}) · only managers see it</span>
+              <span className="w-10 text-[11px] text-ink-mute">From</span>
               <input
                 type="date"
-                aria-label="Date"
+                aria-label="Start date"
                 required
                 value={blocking.date}
-                onChange={(e) => setBlocking({ ...blocking, date: e.target.value })}
+                onChange={(e) => setBlocking({ ...blocking, date: e.target.value, endDate: blocking.endDate && blocking.endDate < e.target.value ? e.target.value : blocking.endDate })}
                 className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
               />
               <input
                 type="time"
-                aria-label="From"
+                aria-label="Start time"
                 required
                 value={blocking.from}
                 onChange={(e) => setBlocking({ ...blocking, from: e.target.value })}
                 className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
               />
+              <span className="w-full" />
+              <span className="w-10 text-[11px] text-ink-mute">To</span>
+              <input
+                type="date"
+                aria-label="End date"
+                required
+                min={blocking.date}
+                value={blocking.endDate || blocking.date}
+                onChange={(e) => setBlocking({ ...blocking, endDate: e.target.value })}
+                className="min-h-8 rounded-lg border border-line bg-surface px-2 text-xs"
+              />
               <input
                 type="time"
-                aria-label="To"
+                aria-label="End time"
                 required
                 value={blocking.to}
                 onChange={(e) => setBlocking({ ...blocking, to: e.target.value })}
@@ -478,7 +542,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
               </button>
             </form>
           ) : null}
-          {agenda.length === 0 && !slotsOn(selected).length ? (
+          {agenda.length === 0 && !slotsOn(selected).length && !datesOn(selected).length ? (
             <p className="m-0 border-t border-line-soft py-4 text-xs text-ink-mute">
               Nothing booked on this day
             </p>
@@ -585,7 +649,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
           {owner && !blocking ? (
             <button
               type="button"
-              onClick={() => setBlocking({ id: `s${Date.now().toString(36)}`, date: selected, from: '15:00', to: '17:00', note: '' })}
+              onClick={() => setBlocking({ id: `s${Date.now().toString(36)}`, date: selected, endDate: selected, from: '15:00', to: '17:00', note: '' })}
               className="shrink-0 cursor-pointer border-0 border-t border-line-soft bg-transparent py-3 text-center text-xs font-semibold text-ink-soft"
             >
               Reserve a time slot on this day

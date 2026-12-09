@@ -26,15 +26,25 @@ const sortKey = (t: Task) =>
 
 const dayLabel = (iso: string) => {
   if (iso === dayIso(1)) return 'Tomorrow'
-  return new Date(iso + 'T00:00').toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short' })
+  const d = new Date(iso + 'T00:00')
+  // The year only when it is not this one, so "Friday, 1 Jan 2027" is not read as last January.
+  const year = d.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined
+  return d.toLocaleDateString('en-IN', { weekday: 'long', day: 'numeric', month: 'short', year })
 }
+/** "Tue 8 Dec": the date of an overdue task, which sits in no day group. */
+const shortDay = (iso: string) => new Date(iso + 'T00:00').toLocaleDateString('en-IN', { weekday: 'short', day: 'numeric', month: 'short' })
 
 export default function Tasks({ go }: { go: (r: Route) => void }) {
   useCrm()
   const list = TASKS
   const me = SESSION.user!
   const scope = can('tasks.scope')
-  const [whose, setWhose] = useState(() => (scope === 'Their team' ? 'Whole team' : 'Everyone'))
+  const [whose, setWhose] = useState(() => {
+    // Opened from a salesperson's row on the team dashboard: show just their tasks.
+    const w = TASK_FOR.whose
+    TASK_FOR.whose = ''
+    return w || (scope === 'Their team' ? 'Whole team' : 'Everyone')
+  })
   const [kind, setKind] = useState<'All' | 'Call' | 'Message' | 'Follow-up' | 'Other'>('All')
   const [view, setViewState] = useState<'list' | 'board'>(() => (localStorage.getItem('tasks.view') === 'board' ? 'board' : 'list'))
   const setView = (v: 'list' | 'board') => (localStorage.setItem('tasks.view', v), setViewState(v))
@@ -123,23 +133,10 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
     const Icon = ICON[t.type] ?? RotateCcw
     const chip = TASK_CHIP[t.type] ?? TASK_CHIP.Other
     const known = t.lead && LEADS.some((l) => l.id === t.leadId || l.name === t.lead)
-    const when = `${t.date && t.due !== 'today' ? dayLabel(t.date).split(',')[0] + ' · ' : ''}${t.at ?? t.time}`
-    return (
-      <article
-        key={t.id}
-        draggable={board && mayEdit}
-        onDragStart={(e) => {
-          e.dataTransfer.setData('text/plain', t.id)
-          e.dataTransfer.effectAllowed = 'move'
-        }}
-        onDragEnd={() => setOver(null)}
-        className={`group relative flex flex-col gap-2.5 overflow-hidden rounded-xl border bg-surface py-3 pr-3 pl-4 shadow-[0_1px_2px_rgba(43,39,36,0.05)] transition hover:shadow-[0_4px_14px_rgba(43,39,36,0.08)] ${
-          late ? 'border-[#F3D3CD]' : 'border-[#ECE6E2]'
-        } ${t.done ? 'opacity-70' : ''} ${board && mayEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
-      >
-        <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${late ? 'bg-bad' : `${chip} bg-current!`}`} />
-
-        <div className="flex items-start gap-2.5">
+    // In the list each day has its own heading, so only overdue tasks need their date; on the board every card does.
+    const when = `${t.date && (late || (board && t.due !== 'today')) ? shortDay(t.date) + ' · ' : ''}${t.at ?? t.time}`
+    const parts = {
+      check: (
           <button
             type="button"
             onClick={() => toggle(t)}
@@ -153,10 +150,8 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
               <path d="M2.5 6.2 5 8.5l4.5-5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
-          <span className={`min-w-0 flex-1 text-sm leading-5 font-semibold ${t.done ? 'text-ink-mute line-through' : 'text-ink'} ${board ? 'break-words' : 'truncate'}`}>
-            {t.urgent && !t.done ? <span title="High priority" className="mr-1.5 inline-block h-2 w-2 rounded-full bg-bad align-middle" /> : null}
-            {t.title}
-          </span>
+      ),
+      time: (
           <span
             className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-xs font-semibold tabular-nums ${
               late ? 'bg-[#FDE8E6] text-bad' : 'bg-well text-ink-soft'
@@ -165,26 +160,9 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             <Clock size={12} aria-hidden="true" />
             {when}
           </span>
-        </div>
-
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[30px] text-xs text-ink-soft">
-          <span className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold ${chip}`}>
-            <Icon size={12} aria-hidden="true" />
-            {t.type}
-          </span>
-          {t.lead ? (
-            known ? (
-              <button type="button" draggable={false} onClick={() => openLead(t.lead, t.leadId)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-plum hover:underline">
-                {t.lead}
-              </button>
-            ) : (
-              <span className="font-medium text-ink">{t.lead}</span>
-            )
-          ) : null}
-          {t.context ? <span className={`min-w-0 text-ink-mute ${board ? 'basis-full' : 'truncate'}`}>{t.context}</span> : null}
-        </div>
-
-        <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2 pl-[30px]">
+      ),
+      who: (
+        <>
           {assign && !t.done ? (
             <label className="flex min-w-0 items-center gap-1.5 text-xs text-ink-soft">
               <Avatar initials={initials} bg={bg} />
@@ -208,6 +186,9 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
               <span className="truncate">{t.rep}</span>
             </span>
           )}
+        </>
+      ),
+      actions: (
           <span className="flex items-center gap-0.5">
             {/* Shown on hover or keyboard focus, so the list stays calm. */}
             {mayEdit && !t.done ? (
@@ -233,6 +214,80 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
               </button>
             ) : null}
           </span>
+      ),
+    }
+    const title = (
+      <>
+        {t.urgent && !t.done ? <span title="High priority" className="mr-1.5 inline-block h-2 w-2 rounded-full bg-bad align-middle" /> : null}
+        {t.title}
+      </>
+    )
+    const leadLink = t.lead ? (
+      known ? (
+        <button type="button" draggable={false} onClick={() => openLead(t.lead, t.leadId)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-plum hover:underline">
+          {t.lead}
+        </button>
+      ) : (
+        <span className="font-medium text-ink">{t.lead}</span>
+      )
+    ) : null
+    const typeChip = (
+      <span className={`inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 font-semibold ${chip}`}>
+        <Icon size={12} aria-hidden="true" />
+        {t.type}
+      </span>
+    )
+    // The list: one full-width row per task. Time, what to do, for whom, then who has it.
+    if (!board)
+      return (
+        <article
+          key={t.id}
+          className={`group relative flex flex-wrap items-center gap-x-3 gap-y-1.5 overflow-hidden rounded-xl border bg-surface py-2.5 pr-2 pl-4 shadow-[0_1px_2px_rgba(43,39,36,0.05)] transition hover:shadow-[0_4px_14px_rgba(43,39,36,0.08)] sm:flex-nowrap ${
+            late ? 'border-[#F3D3CD]' : 'border-[#ECE6E2]'
+          } ${t.done ? 'opacity-70' : ''}`}
+        >
+          <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${late ? 'bg-bad' : `${chip} bg-current!`}`} />
+          {parts.check}
+          <span className="flex w-[124px] shrink-0">{parts.time}</span>
+          <span className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className={`truncate text-sm leading-5 font-semibold ${t.done ? 'text-ink-mute line-through' : 'text-ink'}`}>{title}</span>
+            <span className="flex min-w-0 items-center gap-2 text-xs text-ink-soft">
+              {typeChip}
+              {leadLink}
+              {t.context ? <span className="min-w-0 truncate text-ink-mute">{t.context}</span> : null}
+            </span>
+          </span>
+          <span className="flex w-[190px] shrink-0 items-center">{parts.who}</span>
+          {parts.actions}
+        </article>
+      )
+    return (
+      <article
+        key={t.id}
+        draggable={mayEdit}
+        onDragStart={(e) => {
+          e.dataTransfer.setData('text/plain', t.id)
+          e.dataTransfer.effectAllowed = 'move'
+        }}
+        onDragEnd={() => setOver(null)}
+        className={`group relative flex flex-col gap-2.5 overflow-hidden rounded-xl border bg-surface py-3 pr-3 pl-4 shadow-[0_1px_2px_rgba(43,39,36,0.05)] transition hover:shadow-[0_4px_14px_rgba(43,39,36,0.08)] ${
+          late ? 'border-[#F3D3CD]' : 'border-[#ECE6E2]'
+        } ${t.done ? 'opacity-70' : ''} ${mayEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
+      >
+        <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${late ? 'bg-bad' : `${chip} bg-current!`}`} />
+        <div className="flex items-start gap-2.5">
+          {parts.check}
+          <span className={`min-w-0 flex-1 text-sm leading-5 font-semibold break-words ${t.done ? 'text-ink-mute line-through' : 'text-ink'}`}>{title}</span>
+          {parts.time}
+        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[30px] text-xs text-ink-soft">
+          {typeChip}
+          {leadLink}
+          {t.context ? <span className="min-w-0 basis-full text-ink-mute">{t.context}</span> : null}
+        </div>
+        <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2 pl-[30px]">
+          {parts.who}
+          {parts.actions}
         </div>
       </article>
     )
@@ -245,7 +300,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
           {title}
           <span className="rounded-full bg-chip px-1.5 text-[11px] text-ink-mute">{items.length}</span>
         </h2>
-        <div className="grid gap-2.5 xl:grid-cols-2">{items.map((t) => card(t))}</div>
+        <div className="flex flex-col gap-2">{items.map((t) => card(t))}</div>
       </section>
     ) : null
 
@@ -358,7 +413,7 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             <span className="group-open:hidden">Show {done.length} done</span>
             <span className="hidden group-open:inline">Hide done</span>
           </summary>
-          <div className="mt-2 grid gap-2.5 xl:grid-cols-2">{done.map((t) => card(t))}</div>
+          <div className="mt-2 flex flex-col gap-2">{done.map((t) => card(t))}</div>
         </details>
       ) : null}
 

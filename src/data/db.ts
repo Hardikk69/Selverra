@@ -12,8 +12,19 @@ export type { Op } from '../../server/crm.ts'
 export { AUTO_RULES, OUTCOMES, SCOPES, DEFAULT_ACCESS, groupOf, CATEGORIES, purchasesOf, fromLeadSource } from '../../server/crm.ts'
 
 export let DOC: Doc = fillDoc(null)
+/** An owner's busy time: from date+from to endDate+to (endDate empty = same day). by = the owner's name. */
+export type Slot = { id: string; date: string; endDate?: string; from: string; to: string; note: string; by?: string }
+/** Does this busy time cover the day YYYY-MM-DD? */
+export const slotOn = (x: Slot, day: string) => x.date <= day && day <= (x.endDate || x.date)
+/** The busy time's hours on one of its days: "15:00–17:00", "from 15:00", "until 11:00" or "all day". */
+export const slotHours = (x: Slot, day: string) => {
+  const first = day === x.date
+  const last = day === (x.endDate || x.date)
+  return first && last ? `${x.from}–${x.to}` : first ? `from ${x.from}` : last ? `until ${x.to}` : 'all day'
+}
 /** The owner's busy time that a 'YYYY-MM-DDTHH:MM' falls in, if any. Only the owner and managers have slots. */
-export const busyAt = (at: string) => DOC.slots.find((x) => x.date === at.slice(0, 10) && x.from <= at.slice(11, 16) && at.slice(11, 16) < x.to)
+export const busyAt = (at: string) =>
+  (DOC.slots as Slot[]).find((x) => `${x.date}T${x.from}` <= at.slice(0, 16) && at.slice(0, 16) < `${x.endDate || x.date}T${x.to}`)
 /** The last save the server refused, shown by App until the next save. */
 export const SAVE_ERROR = { text: '' }
 
@@ -57,10 +68,13 @@ export const canAs = (role: string, key: string) => canFor({ name: SESSION.user!
 // The Meta values before any CRM edit, so an edit can be undone by the server's answer.
 const BASE = new Map<string, Pick<Lead, 'stage' | 'rep' | 'status' | 'collection' | 'name' | 'phone' | 'email'>>()
 const ADDED = new Set<string>()
+/** Lead numbers from the last answer that carried them: a save's answer may not, and they never change. */
+let NUMBERS: Record<string, number> = {}
 
 /** Lay the doc over LEADS, TASKS, VISITS and the campaign totals. */
 function apply() {
   people = null
+  if (DOC.numbers) NUMBERS = { ...NUMBERS, ...DOC.numbers }
   for (let i = LEADS.length - 1; i >= 0; i--) if (ADDED.has(LEADS[i].id)) LEADS.splice(i, 1)
   ADDED.clear()
   const meta = new Set(LEADS.map((l) => l.id))
@@ -95,6 +109,7 @@ function apply() {
       if (e.contact?.phone) l.phone = e.contact.phone
       if (e.contact?.email) l.email = e.contact.email
     }
+    l.no = NUMBERS[l.id]
     l.category = e?.category
     l.event = e?.event
     l.refBy = e?.refBy
@@ -157,6 +172,8 @@ export function samePerson(l: Lead): Lead[] {
 
 const pending: Op[][] = []
 let queue = Promise.resolve()
+/** Bumped by every save: a GET started before a save must not land after it and undo it. */
+let saves = 0
 
 /** Apply edits now and save them. Returns why they were refused, or null. */
 export function save(ops: Op[]): string | null {
@@ -165,6 +182,7 @@ export function save(ops: Op[]): string | null {
   if (err) return err
   DOC = copy
   SAVE_ERROR.text = ''
+  saves++
   pending.push(ops)
   apply()
   bump()
@@ -207,13 +225,30 @@ const ownKey = () => {
 }
 let ownWas: string | null = null
 
-async function pull() {
+/** How often the open app checks the server for changes made elsewhere, and re-reads the Meta leads. */
+const LIVE_MS = 15e3
+const META_MS = 60e3
+let metaAt = Date.now()
+let pulling: Promise<void> | null = null
+
+/** Fetch the doc (and, every minute or when this user's leads changed, the Meta leads). One at a time. */
+function pull(): Promise<void> {
+  return (pulling ??= pullOnce().finally(() => (pulling = null)))
+}
+async function pullOnce() {
   if (pending.length) return
+  const at = saves
   const r = await fetch('/api/crm').catch(() => null)
-  if (!r?.ok || pending.length) return
-  DOC = fillDoc(await r.json())
+  // A save made while this GET was out is newer than what it brings back: drop it, the next pull catches up.
+  if (!r?.ok || pending.length || at !== saves) return
+  const next = fillDoc(await r.json())
+  if (at !== saves) return
+  DOC = next
   const key = ownKey()
-  if (ownWas !== null && key !== ownWas) await loadMeta().catch((e: Error) => console.error('Could not reload Meta leads:', e))
+  if ((ownWas !== null && key !== ownWas) || Date.now() - metaAt > META_MS) {
+    metaAt = Date.now()
+    await loadMeta().catch((e: Error) => console.error('Could not reload Meta leads:', e))
+  }
   ownWas = key
   apply()
   bump()
@@ -240,7 +275,8 @@ export async function loadCrm() {
     ...(modules && !DOC.modules ? [{ t: 'modules', v: modules } as Op] : []),
   ]
   if (!ops.length || !save(ops)) for (const k of ['crm.addedLeads', 'crm.tasks', 'crm.modules.v1']) localStorage.removeItem(k)
-  setInterval(() => document.visibilityState === 'visible' && void pull(), 60e3)
+  // Live: every open tab picks up new leads, assignments and edits without a page refresh.
+  setInterval(() => document.visibilityState === 'visible' && void pull(), LIVE_MS)
   // Coming back to the tab refreshes at once, instead of waiting up to a minute.
   document.addEventListener('visibilitychange', () => document.visibilityState === 'visible' && void pull())
   // The automatic Sheet backup: hourly from the owner's open browser (with the Campaigns tab), and

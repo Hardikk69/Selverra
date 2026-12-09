@@ -1,10 +1,10 @@
-import { Fragment, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useReducer, useState, type ReactNode } from 'react'
 import { BarChart3, Bell, CalendarHeart, Gem, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, Repeat, Store } from 'lucide-react'
-import { canAs, DOC, PREVIEW } from '../data/db'
+import { canAs, DOC, PREVIEW, useCrm } from '../data/db'
 import { getOrders } from '../data/crm'
-import { LEADS, OPEN_LEAD, TASKS, VISITS, dayIso } from '../data/store'
+import { LEADS, OPEN_LEAD, TASKS, VISITS, dayIso, leadNo } from '../data/store'
 import { logout, roleName, SESSION } from '../data/auth'
-import { avatar, type Role } from '../data/types'
+import { avatar, type Lead, type Role } from '../data/types'
 import {
   IconCalendar,
   IconCampaigns,
@@ -403,35 +403,154 @@ function alertsNow(): Alert[] {
   return out
 }
 
+type Update = { id: string; at: string; text: string; lead?: string; route?: Route }
+
+const FEED_DAYS = 30
+
+/**
+ * What happened, newest first, worked out from the data itself (lead logs, tasks, arrivals), so nothing
+ * is missed while the app is closed. Everyone: leads given to them or taken away, what others did on
+ * their leads, tasks someone gave them, their tasks due in 15 minutes. Owner and managers: new leads
+ * (last 3 days) and their team's visits booked, arrivals and sales.
+ */
+function updatesNow(): Update[] {
+  const me = SESSION.user!
+  const now = Date.now()
+  const since = new Date(now - FEED_DAYS * 864e5).toISOString()
+  const boss = me.role === 'owner' || me.role === 'manager'
+  const tag = (l: Lead) => `${l.name}${l.no ? ` (${leadNo(l.no)})` : ''}`
+  const out: Update[] = []
+  if (boss) {
+    const fresh = new Date(now - 3 * 864e5).toISOString()
+    // LEADS is newest first. ponytail: the 20 newest only, so a busy day does not bury the rest.
+    for (const l of LEADS.slice(0, 20))
+      if (l.created >= fresh) out.push({ id: `new-${l.id}`, at: l.created, lead: l.id, text: `New lead: ${tag(l)} · ${l.campaign && l.campaign !== '—' ? l.campaign : l.source}` })
+  }
+  const byId = new Map(LEADS.map((l) => [l.id, l]))
+  for (const [id, e] of Object.entries(DOC.leads)) {
+    const l = byId.get(id)
+    if (!l || !e.log?.length) continue
+    let had = ''
+    for (const x of e.log) {
+      // "Assigned to X", "Assigned to X: their campaign", "Reassigned from A to B: …"
+      const to = x.kind === 'assign' ? (x.text.split(':')[0].split(' to ').at(-1) ?? '') : ''
+      const was = had
+      if (to) had = to
+      if (x.at < since || x.who === me.name) continue
+      const push = (text: string) => out.push({ id: `log-${id}-${x.at}-${x.kind}`, at: x.at, lead: id, text })
+      if (to) {
+        if (to === me.name) push(`${x.who} gave you ${tag(l)}`)
+        else if (was === me.name) push(to === 'Unassigned' ? `${x.who} took ${tag(l)} off you` : `${tag(l)} moved from you to ${to}`)
+        continue
+      }
+      const moved = x.kind === 'stage' ? x.text.split('→ ').at(-1)! : ''
+      const what = moved ? `moved ${tag(l)} to ${moved}` : `${x.text} · ${tag(l)}`
+      if (l.rep === me.name && ['stage', 'call', 'visit', 'purchase'].includes(x.kind)) push(`${x.who}: ${what}`)
+      else if (boss && (moved === 'Visit scheduled' || moved === 'Purchased' || x.kind === 'purchase' || (x.kind === 'visit' && x.text.startsWith('Arrived'))))
+        push(`${x.who}: ${what}`)
+    }
+  }
+  const today = dayIso()
+  for (const t of TASKS) {
+    if (t.rep !== me.name || t.done) continue
+    const { by, givenAt } = t as typeof t & { by?: string; givenAt?: string }
+    if (by && by !== me.name && givenAt && givenAt >= since) out.push({ id: `task-${t.id}-${givenAt}`, at: givenAt, route: 'tasks', text: `${by} gave you a task: ${t.title}` })
+    if (t.date === today && t.at) {
+      const warn = new Date(`${t.date}T${t.at}`).getTime() - 15 * 60e3
+      if (warn <= now) out.push({ id: `due-${t.id}-${t.date}${t.at}`, at: new Date(warn).toISOString(), route: 'tasks', text: `Due at ${t.at}: ${t.title}` })
+    }
+  }
+  return out.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 80)
+}
+
+/** What this person has read, per browser: everything up to upTo, plus single ids; popped = newest update shown as a desktop alert. */
+type Seen = { upTo: string; read: string[]; popped: string }
+const seenKey = () => `bell.${SESSION.user!.name}`
+function getSeen(): Seen {
+  try {
+    const s = JSON.parse(localStorage.getItem(seenKey()) ?? 'null')
+    if (s?.upTo) return s
+  } catch {
+    /* a broken entry starts over */
+  }
+  // First time on this browser: start from now, not with a month of unread.
+  const s = { upTo: new Date().toISOString(), read: [], popped: new Date().toISOString() }
+  setSeen(s)
+  return s
+}
+const setSeen = (s: Seen) => localStorage.setItem(seenKey(), JSON.stringify({ ...s, read: s.read.slice(-300) }))
+const unread = (u: Update, s: Seen) => u.at > s.upTo && !s.read.includes(u.id)
+
+const since = (at: string) => {
+  const m = Math.round((Date.now() - new Date(at).getTime()) / 60e3)
+  return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d`
+}
+const canPop = () => typeof Notification !== 'undefined'
+
 function Alerts({ go, mini }: { go: (r: Route) => void; mini: boolean }) {
+  const version = useCrm()
+  const [, redraw] = useReducer((x: number) => x + 1, 0)
   const list = alertsNow()
+  const updates = updatesNow()
+  const seen = getSeen()
+  const fresh = updates.filter((u) => unread(u, seen))
+  const open = (to: { lead?: string; route?: Route }) => {
+    if (!to.lead) return go(to.route ?? 'tasks')
+    OPEN_LEAD.id = to.lead
+    go('lead')
+  }
+
+  // Desktop alerts for updates newer than the last one shown, while the app is open in a tab.
+  useEffect(() => {
+    const s = getSeen()
+    const news = updatesNow().filter((u) => u.at > s.popped && unread(u, s))
+    if (!news.length) return
+    setSeen({ ...s, popped: news[0].at })
+    if (!canPop() || Notification.permission !== 'granted') return
+    for (const u of news.length > 3 ? [{ ...news[0], text: `${news.length} new updates`, lead: undefined, route: undefined }] : news) {
+      const n = new Notification('Salvera', { body: u.text, tag: u.id })
+      n.onclick = () => {
+        window.focus()
+        setSeen({ ...getSeen(), read: [...getSeen().read, u.id] })
+        if (u.lead || u.route) open(u)
+        n.close()
+      }
+    }
+  }, [version])
+  // Times like "5m" and due-soon tasks move on without new data.
+  useEffect(() => {
+    const t = setInterval(redraw, 60e3)
+    return () => clearInterval(t)
+  }, [])
+
+  const count = list.length + fresh.length
+  const close = (e: { currentTarget: HTMLElement }) => e.currentTarget.closest('details')?.removeAttribute('open')
+  const head = 'm-0 px-2.5 pt-1 pb-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase'
   return (
     <details className="group">
       <summary
-        aria-label={`Notifications: ${list.length}`}
+        aria-label={`Notifications: ${count}`}
         title="Notifications"
         className="relative flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full text-rail-mute hover:bg-white/10 hover:text-white group-open:bg-white/10 group-open:text-white [&::-webkit-details-marker]:hidden"
       >
         <Bell size={15} />
-        {list.length ? (
+        {count ? (
           <span className="absolute -top-0.5 -right-0.5 min-w-4 rounded-full bg-blush px-1 text-center text-[10px] leading-4 font-semibold text-rail">
-            {list.length}
+            {count > 99 ? '99+' : count}
           </span>
         ) : null}
       </summary>
       {/* Fixed, so the sidebar's scroll box does not clip it. */}
-      <div className={`fixed bottom-3 z-50 max-h-[70vh] w-[340px] max-w-[90vw] overflow-y-auto rounded-xl border border-line bg-surface p-2 shadow-xl ${mini ? 'left-[68px]' : 'left-[228px]'}`}>
-        <p className="m-0 px-2.5 pt-1 pb-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase">Needs your attention</p>
+      <div className={`fixed bottom-3 z-50 max-h-[75vh] w-[360px] max-w-[90vw] overflow-y-auto rounded-xl border border-line bg-surface p-2 shadow-xl ${mini ? 'left-[68px]' : 'left-[228px]'}`}>
+        <p className={head}>Needs your attention</p>
         {list.length ? (
           list.map((a) => (
             <button
               key={a.id}
               type="button"
               onClick={(e) => {
-                e.currentTarget.closest('details')?.removeAttribute('open')
-                if (!a.lead) return go(a.route ?? 'tasks')
-                OPEN_LEAD.id = a.lead
-                go('lead')
+                close(e)
+                open(a)
               }}
               className="block w-full cursor-pointer rounded-lg border-0 bg-transparent px-2.5 py-2 text-left text-[13px] text-ink hover:bg-ground"
             >
@@ -440,6 +559,60 @@ function Alerts({ go, mini }: { go: (r: Route) => void; mini: boolean }) {
           ))
         ) : (
           <p className="m-0 px-2.5 py-2 text-[13px] text-ink-mute">Nothing needs you right now.</p>
+        )}
+
+        <div className="mt-2 flex items-center justify-between border-t border-line-soft pt-2">
+          <p className={head}>Updates{fresh.length ? ` · ${fresh.length} new` : ''}</p>
+          {fresh.length ? (
+            <button
+              type="button"
+              onClick={() => {
+                setSeen({ ...getSeen(), upTo: new Date().toISOString(), read: [] })
+                redraw()
+              }}
+              className="mr-1 cursor-pointer rounded-md border-0 bg-transparent px-2 py-1 text-xs font-semibold text-plum hover:bg-ground"
+            >
+              Mark all read
+            </button>
+          ) : null}
+        </div>
+        {canPop() && Notification.permission === 'default' ? (
+          <button
+            type="button"
+            onClick={() => Notification.requestPermission().then(redraw)}
+            className="mx-2.5 mb-1.5 cursor-pointer rounded-md border border-line bg-ground px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-well"
+          >
+            Turn on desktop alerts
+          </button>
+        ) : canPop() && Notification.permission === 'denied' ? (
+          <p className="m-0 px-2.5 pb-1.5 text-xs text-ink-mute">Desktop alerts are blocked for this site in your browser settings.</p>
+        ) : null}
+        {updates.length ? (
+          updates.map((u) => {
+            const isNew = unread(u, seen)
+            return (
+              <button
+                key={u.id}
+                type="button"
+                onClick={(e) => {
+                  close(e)
+                  setSeen({ ...getSeen(), read: [...getSeen().read, u.id] })
+                  redraw()
+                  open(u)
+                }}
+                className={`flex w-full cursor-pointer items-start gap-2 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left text-[13px] hover:bg-ground ${isNew ? 'text-ink' : 'text-ink-soft'}`}
+              >
+                <span aria-hidden="true" className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${isNew ? 'bg-plum' : 'bg-transparent'}`} />
+                <span className={`min-w-0 flex-1 ${isNew ? 'font-medium' : ''}`}>
+                  {isNew ? <span className="sr-only">New: </span> : null}
+                  {u.text}
+                </span>
+                <span className="shrink-0 text-[11px] text-ink-mute">{since(u.at)}</span>
+              </button>
+            )
+          })
+        ) : (
+          <p className="m-0 px-2.5 py-2 text-[13px] text-ink-mute">No updates in the last {FEED_DAYS} days.</p>
         )}
       </div>
     </details>

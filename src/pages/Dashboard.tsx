@@ -3,7 +3,7 @@ import type { Route } from '../components/Shell'
 import { Avatar, Bar, Card, CardHead, PageHead, PeriodChips, Pill, Stat, Toast } from '../components/ui'
 import type { Period } from '../components/ui'
 import { CAMPAIGNS, LEADS, OPEN_LEAD, TASKS, periodLabel, TODAY, VISITS, inPeriod, type Period as P } from '../data/store'
-import { DOC } from '../data/db'
+import { DOC, slotHours, slotOn, type Slot } from '../data/db'
 import { presetLeadFilters } from './Leads'
 import { SOURCES, avatar, type Lead, type Role } from '../data/types'
 import { listUsers, SESSION, setMembers, updateUser, type User } from '../data/auth'
@@ -169,7 +169,7 @@ const DAY_LABEL = new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'num
 function BookingsCard({ go }: { go: (r: Route) => void }) {
   const days = Array.from({ length: 7 }, (_, i) => dayAt(i))
   const visits = TASKS.filter((t) => t.type === 'Studio visit' && !t.done && t.date && days.includes(t.date))
-  const slots = (DOC.slots as { id: string; date: string; from: string; to: string; note: string }[]).filter((x) => days.includes(x.date))
+  const slots = (DOC.slots as Slot[]).filter((x) => days.some((d) => slotOn(x, d)))
   const total = visits.length + slots.length
   return (
     <Card className="flex flex-col gap-3">
@@ -191,7 +191,7 @@ function BookingsCard({ go }: { go: (r: Route) => void }) {
       {total === 0 ? <p className="m-0 border-t border-line-soft py-3 text-[13px] text-ink-mute">Nothing booked or blocked this week.</p> : null}
       {days.map((d, i) => {
         const items = [
-          ...slots.filter((x) => x.date === d).map((x) => ({ key: x.id, at: x.from, busy: true, text: `Busy ${x.from}–${x.to}${x.note ? ` · ${x.note}` : ''}`, leadId: '' })),
+          ...slots.filter((x) => slotOn(x, d)).map((x) => ({ key: x.id, at: slotHours(x, d), busy: true, text: `${x.by || SESSION.user!.name} busy ${slotHours(x, d)}${x.note ? ` · ${x.note}` : ''}`, leadId: '' })),
           ...visits.filter((t) => t.date === d).map((t) => ({ key: t.id, at: t.at ?? '', busy: false, text: `${t.lead} · with ${t.rep}`, leadId: t.leadId ?? '' })),
         ].sort((a, b) => a.at.localeCompare(b.at))
         if (!items.length) return null
@@ -300,7 +300,7 @@ function TeamsCard({ leads }: { leads: Lead[] }) {
 }
 
 /** The Leads date filter matching a dashboard period. */
-function periodFilter(p: P) {
+export function periodFilter(p: P) {
   if (p.includes('~')) {
     const [from, to] = p.split('~')
     return { date: 'Custom range', from, to }
