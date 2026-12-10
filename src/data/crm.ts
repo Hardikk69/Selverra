@@ -1,10 +1,10 @@
 // Client-side CRM persistence for modules beyond Meta sync:
 // product wishlist, occasions & LTV, price estimates, custom orders,
-// re-engagement batches, and the activity/audit log.
+// and the activity/audit log.
 import { useSyncExternalStore } from 'react'
-import { COLLECTIONS, STAGES, STAGE_COLOR, type Lead, type Stage } from './types'
+import { COLLECTIONS, STAGES, STAGE_COLOR, type Stage } from './types'
 import { DOC, onDoc, save } from './db'
-import { LEADS, MEMBERS, TASKS, dayIso, saveTasks, taskWhen } from './store'
+import { FORM_INFO, LEADS, MEMBERS, TASKS, dayIso, saveTasks, taskWhen } from './store'
 
 export type CatalogueItem = {
   id: string
@@ -74,7 +74,6 @@ export type ActivityType =
   | 'order'
   | 'wishlist'
   | 'occasion'
-  | 'reengage'
   | 'copilot'
   | 'call'
   | 'visit'
@@ -90,15 +89,6 @@ export type ActivityEntry = {
   type: ActivityType
   summary: string
   detail?: string
-}
-
-export type ReengageBatch = {
-  id: string
-  name: string
-  occasion: string
-  count: number
-  createdAt: string
-  template: string
 }
 
 const DEFAULT_CATALOGUE: CatalogueItem[] = [
@@ -201,7 +191,6 @@ type StoreState = {
   orders: CustomOrder[]
   activity: ActivityEntry[]
   catalogue: CatalogueItem[]
-  batches: ReengageBatch[]
   teams?: TeamRole[]
   /** Settings → Pipeline stages: board order and colours. Names are fixed: the automatic tasks key on them. */
   pipeline?: { order: string[]; colors: Record<string, string> }
@@ -237,7 +226,6 @@ function loadState(): StoreState {
     orders: parsed.orders ?? [],
     activity: parsed.activity ?? [],
     catalogue: parsed.catalogue?.length ? parsed.catalogue : DEFAULT_CATALOGUE,
-    batches: parsed.batches ?? [],
     teams: parsed.teams?.length ? parsed.teams : undefined,
     pipeline: parsed.pipeline,
     collections: parsed.collections?.length ? parsed.collections : undefined,
@@ -332,7 +320,19 @@ export function saveService(x: Omit<Service, 'id' | 'createdAt'> & { id?: string
 
 const EMPTY_PROFILE: LeadProfile = { wishlist: [], totalSpend: 0, referrals: 0 }
 
-export const getProfile = (leadId: string): LeadProfile => state.profiles[leadId] ?? EMPTY_PROFILE
+/** The saved profile, with what the lead's Meta form said filling any field nobody has set. */
+export const getProfile = (leadId: string): LeadProfile => {
+  const saved = state.profiles[leadId] ?? EMPTY_PROFILE
+  const form = FORM_INFO.get(leadId)
+  if (!form) return saved
+  return {
+    ...saved,
+    birthday: saved.birthday || form.birthday,
+    anniversary: saved.anniversary || saved.weddingDate || form.anniversary,
+    occasion: saved.occasion || form.occasion,
+    budget: saved.budget || form.budget,
+  }
+}
 export const getCatalogue = (): CatalogueItem[] => state.catalogue
 export const getEstimates = (leadId?: string): Estimate[] =>
   leadId ? state.estimates.filter((e) => e.leadId === leadId) : state.estimates
@@ -340,7 +340,6 @@ export const getOrders = (leadId?: string): CustomOrder[] =>
   leadId ? state.orders.filter((o) => o.leadId === leadId) : state.orders
 export const getActivity = (leadId?: string): ActivityEntry[] =>
   leadId ? state.activity.filter((a) => a.leadId === leadId) : state.activity
-export const getBatches = (): ReengageBatch[] => state.batches
 
 /**
  * The access groups, with members from People: a person's role there is the only thing that puts them in a team,
@@ -513,70 +512,3 @@ export function scheduleOccasionTask(leadName: string, occasionLabel: string, da
   return finalDate
 }
 
-/** A re-engagement message for one lead: {name} is their first name, {collection} what they looked at, {rep} their salesperson. */
-export const fillTemplate = (text: string, l: Pick<Lead, 'name' | 'collection' | 'rep'>) =>
-  text
-    .replaceAll('{name}', l.name.trim().split(/\s+/)[0] || 'there')
-    .replaceAll('{collection}', !l.collection || l.collection === '—' ? 'signature' : l.collection)
-    .replaceAll('{rep}', l.rep && l.rep !== 'Unassigned' ? l.rep.split(/\s+/)[0] : 'the Selverra team')
-
-export function scheduleReengageBatch(
-  name: string,
-  occasion: string,
-  template: string,
-  leadIds: string[],
-  date: string,
-  /** Spread the tasks evenly over this many days from date, so reps are not flooded on one day. */
-  spreadDays = 1,
-) {
-  const byId = new Map(LEADS.map((l) => [l.id, l]))
-  const days = Math.max(1, Math.floor(spreadDays))
-  const [y, m, d] = date.split('-').map(Number)
-  const dayOf = (i: number) => new Date(y, m - 1, d + (i % days)).toLocaleDateString('en-CA')
-  const newTasks = []
-  const newActs: ActivityEntry[] = []
-  for (const id of leadIds) {
-    const l = byId.get(id)
-    if (!l) continue
-    const when = dayOf(newTasks.length)
-    newTasks.push({
-      id: `re-${Date.now()}-${id.slice(-4)}-${Math.random().toString(36).slice(2, 5)}`,
-      type: 'Message' as const,
-      title: `${occasion}: message ${l.name}`,
-      lead: l.name,
-      leadId: l.id,
-      context: fillTemplate(template, l),
-      rep: l.rep || 'Unassigned',
-      done: false,
-      date: when,
-      at: '11:00',
-      ...taskWhen(when, '11:00'),
-    })
-    newActs.push({
-      id: `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-      leadId: l.id,
-      leadName: l.name,
-      at: new Date().toISOString(),
-      actor: 'Manager',
-      type: 'reengage',
-      summary: `Added to "${name}" (${occasion})`,
-    })
-  }
-  // The server takes at most 500 edits a save, so big segments go in chunks.
-  for (let i = 0; i < newTasks.length; i += 400) saveTasks([...TASKS, ...newTasks.slice(i, i + 400)])
-  const batch: ReengageBatch = {
-    id: `bat-${Date.now()}`,
-    name,
-    occasion,
-    count: newTasks.length,
-    createdAt: new Date().toISOString(),
-    template,
-  }
-  state = {
-    ...state,
-    batches: [batch, ...state.batches],
-    activity: [...newActs, ...state.activity].slice(0, 1000),
-  }
-  emit()
-  return batch
-}

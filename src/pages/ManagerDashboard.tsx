@@ -13,8 +13,7 @@ import { presetLeadFilters } from './Leads'
 const TASK_TYPES: TaskType[] = ['Call', 'Message', 'Follow-up', 'Studio visit', 'Future contact', 'Other']
 
 /** Stages a salesperson is still working: their open load. */
-const CLOSED: Stage[] = ['Purchased', 'Not interested']
-const isOpen = (l: Lead) => !CLOSED.includes(l.stage)
+const isOpen = (l: Lead) => l.stage !== 'Purchased' && l.flag !== 'Not interested'
 
 /**
  * Hand out leads by count, dealing one at a time in turn (like cards) so each salesperson gets a fair mix of
@@ -278,7 +277,7 @@ export default function ManagerDashboard({
                         <Avatar initials={initials} bg={bg} />
                         <span className="flex flex-col">
                           <span className="font-semibold whitespace-nowrap">{t.rep}</span>
-                          <span className="text-[11px] text-ink-mute">{t.open} open · {pct(t.won, t.leads)} bought</span>
+                          <span className="text-[11px] text-ink-mute">{t.open} open</span>
                         </span>
                       </span>
                     </td>

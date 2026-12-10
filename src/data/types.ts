@@ -7,8 +7,6 @@ export const STAGES = [
   'Call 4',
   'Visit scheduled',
   'Purchased',
-  'Not interested',
-  'Future contact',
 ] as const
 export type Stage = (typeof STAGES)[number]
 
@@ -21,9 +19,12 @@ export const STAGE_COLOR: Record<Stage, string> = {
   'Call 4': '#8E4513',
   'Visit scheduled': '#7E3AF2',
   Purchased: '#15803D',
-  'Not interested': '#78716C',
-  'Future contact': '#0F8A80',
 }
+
+/** Decisions sit on top of the stage (server/crm.ts DECISIONS): the lead keeps its progress and leaves the active lists. */
+export const DECISIONS = ['Not interested', 'Future contact'] as const
+export type Decision = (typeof DECISIONS)[number]
+export const DECISION_COLOR: Record<Decision, string> = { 'Not interested': '#78716C', 'Future contact': '#0F8A80' }
 
 export type Temp = 'Hot' | 'Warm' | 'Cold'
 export type Role = 'owner' | 'manager' | 'sales' | 'bdm'
@@ -62,6 +63,13 @@ export interface Lead {
   refBy?: string
   /** Its number, shown as SLN-0001 (server/crm.ts numberLeads). Missing until the server has numbered it. */
   no?: number
+  /** A decision on top of the stage: Not interested, or Future contact on flagDate. */
+  flag?: Decision
+  flagDate?: string
+  /** Stages it has been at (server/crm.ts reachedOf). */
+  reached?: string[]
+  /** Collections added beside the original one. */
+  collections?: string[]
 }
 
 export interface Task {

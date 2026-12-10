@@ -2,14 +2,15 @@
 // save(ops) applies the edit here at once with the same applyOps the server runs, then posts it;
 // the server's answer (its saved doc) replaces ours, with any edits still in flight re-applied.
 import { useSyncExternalStore } from 'react'
-import { applyOps, can as canFor, fillDoc, fromLeadSource, purchasesOf, seesEvent, type Doc, type Op } from '../../server/crm.ts'
+import { applyOps, can as canFor, fillDoc, fromLeadSource, purchasesOf, reachedOf, seesEvent, type Doc, type Op } from '../../server/crm.ts'
 import { SESSION } from './auth'
 import { loadMeta } from './meta'
 import { AD_SETS, CAMPAIGNS, EXPORT_COLUMNS, LEADS, TASKS, VISITS, dayIso, leadBase, leadRow, phoneKey, taskWhen } from './store'
-import type { Lead, Stage, Task, Temp } from './types'
+import type { Decision, Lead, Stage, Task, Temp } from './types'
 
 export type { Op } from '../../server/crm.ts'
-export { AUTO_RULES, OUTCOMES, SCOPES, DEFAULT_ACCESS, groupOf, CATEGORIES, purchasesOf, fromLeadSource } from '../../server/crm.ts'
+export { AUTO_RULES, OUTCOMES, SCOPES, DEFAULT_ACCESS, groupOf, CATEGORIES, purchasesOf, fromLeadSource, fieldError } from '../../server/crm.ts'
+export { validPhone, validEmail, validDate, PHONE_ERROR, EMAIL_ERROR } from '../../server/valid.ts'
 
 export let DOC: Doc = fillDoc(null)
 /** An owner's busy time: from date+from to endDate+to (endDate empty = same day). by = the owner's name. */
@@ -71,9 +72,15 @@ const ADDED = new Set<string>()
 /** Lead numbers from the last answer that carried them: a save's answer may not, and they never change. */
 let NUMBERS: Record<string, number> = {}
 
+/** Soft-deleted leads, out of LEADS so no page shows them; the owner's Deleted leads list reads this. */
+export const DELETED: Lead[] = []
+
 /** Lay the doc over LEADS, TASKS, VISITS and the campaign totals. */
 function apply() {
   people = null
+  // Back in for this pass (a Meta refill may already have them), sorted and split off again below.
+  const have = new Set(LEADS.map((l) => l.id))
+  LEADS.push(...DELETED.splice(0).filter((l) => !have.has(l.id)))
   if (DOC.numbers) NUMBERS = { ...NUMBERS, ...DOC.numbers }
   for (let i = LEADS.length - 1; i >= 0; i--) if (ADDED.has(LEADS[i].id)) LEADS.splice(i, 1)
   ADDED.clear()
@@ -113,6 +120,10 @@ function apply() {
     l.category = e?.category
     l.event = e?.event
     l.refBy = e?.refBy
+    l.flag = e?.flag as Decision | undefined
+    l.flagDate = e?.flagDate
+    l.reached = reachedOf(e, l.stage)
+    l.collections = e?.collections
     const t = nextTask.get(l.id)
     if (t) {
       l.next = `${t.title} · ${t.due === 'today' ? `today ${t.time}` : t.time}`
@@ -121,13 +132,14 @@ function apply() {
       l.next = l.stage === 'Purchased' ? 'Bought' : 'No task set'
       l.late = false
     }
-    if (e?.visitAt?.startsWith(today) && l.stage !== 'Not interested')
+    if (e?.visitAt?.startsWith(today) && l.flag !== 'Not interested' && !e.deleted)
       visits.push({
         id: l.id, time: e.visitAt.slice(11), name: l.name, collection: l.collection, rep: l.rep,
         confirmed: !!e.visit?.confirmed, arrived: !!e.visit?.arrived, noShow: !!e.visit?.noShow,
       })
   }
   VISITS.splice(0, VISITS.length, ...visits.sort((a, b) => a.time.localeCompare(b.time)))
+  for (let i = LEADS.length - 1; i >= 0; i--) if (DOC.leads[LEADS[i].id]?.deleted) DELETED.unshift(...LEADS.splice(i, 1))
 
   // Visits booked, sales and their value per campaign and ad set, from the purchases logged.
   const roll = (match: (l: Lead) => boolean) => {

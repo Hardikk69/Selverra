@@ -12,6 +12,7 @@ import {
   setMembers,
   strongPassword,
   updateUser,
+  viewPassword,
   type User,
   type UserInput,
 } from '../data/auth'
@@ -315,6 +316,8 @@ function PersonDialog({
       : { name: '', email: '', phone: '', role: 'sales', campaigns: [], managerId: '', alsoManagers: [], password: strongPassword(), active: true, mustChange: true },
   )
   const [show, setShow] = useState(!user)
+  // The saved password, looked up when Show is pressed on an existing account with nothing typed.
+  const [current, setCurrent] = useState<{ text: string; ok: boolean } | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const set = <K extends keyof UserInput>(k: K, x: UserInput[K]) => setV((p) => ({ ...p, [k]: x }))
@@ -457,12 +460,33 @@ function PersonDialog({
             />
             <button
               type="button"
-              onClick={() => setShow(!show)}
+              onClick={() => {
+                setShow(!show)
+                if (user && !show && !v.password && !current)
+                  viewPassword(user.id).then(
+                    (text) => setCurrent({ text, ok: true }),
+                    (e: Error) => setCurrent({ text: e.message, ok: false }),
+                  )
+              }}
               className="absolute top-1/2 right-2 min-h-8 -translate-y-1/2 cursor-pointer rounded-md border-0 bg-transparent px-2 text-xs font-semibold text-ink-soft"
             >
               {show ? 'Hide' : 'Show'}
             </button>
           </span>
+          {show && current && !v.password ? (
+            current.ok ? (
+              <span className="flex items-center gap-2 text-[12px] font-normal text-ink-soft">
+                Current password: <code className="rounded bg-well px-1.5 py-0.5 font-mono text-ink select-all">{current.text}</code>
+                <button type="button" onClick={() => navigator.clipboard.writeText(current.text)} className="cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold text-plum">
+                  Copy
+                </button>
+              </span>
+            ) : (
+              <span role="alert" className="text-[12px] font-normal text-bad">
+                {current.text}
+              </span>
+            )
+          ) : null}
         </div>
 
 
@@ -494,14 +518,14 @@ function PersonDialog({
   )
 }
 
-/** Shown once after a create or reset: the password is not stored readable anywhere, so copy it now. */
+/** Shown after a create or reset, to send the login to the person. */
 function ShareDialog({ email, password, onClose }: { email: string; password: string; onClose: () => void }) {
   const [copied, setCopied] = useState(false)
   const text = loginText(email, password)
   return (
     <Modal title="Send them their login" onClose={onClose}>
       <p className="m-0 text-[13px] text-ink-soft">
-        Copy this and send it on WhatsApp or email. The password is shown only now: it cannot be seen again, only reset.
+        Copy this and send it on WhatsApp or email. You can see the password again later from Edit → Show.
       </p>
       <pre className="m-0 rounded-xl bg-well p-4 font-mono text-[13px] whitespace-pre-wrap text-ink">{text}</pre>
       <div className="flex justify-end gap-2">

@@ -237,30 +237,27 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
         {t.type}
       </span>
     )
-    // The list: one full-width row per task. Time, what to do, for whom, then who has it.
+    // The list: one table row per task. Done, when, what, for which lead, kind, who has it.
     if (!board)
       return (
         <article
           key={t.id}
-          className={`group relative flex flex-wrap items-center gap-x-3 gap-y-1.5 overflow-hidden rounded-xl border bg-surface py-2.5 pr-2 pl-4 shadow-[0_1px_2px_rgba(43,39,36,0.05)] transition hover:shadow-[0_4px_14px_rgba(43,39,36,0.08)] sm:flex-nowrap ${
-            late ? 'border-[#F3D3CD]' : 'border-[#ECE6E2]'
-          } ${t.done ? 'opacity-70' : ''}`}
+          className={`group relative flex flex-wrap items-center gap-x-3 gap-y-1.5 py-2.5 pr-2 pl-4 transition-colors hover:bg-well/60 md:flex-nowrap ${late ? 'bg-[#FDF6F5]' : ''} ${t.done ? 'opacity-70' : ''}`}
         >
-          <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${late ? 'bg-bad' : `${chip} bg-current!`}`} />
+          <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-[3px] ${late ? 'bg-bad' : `${chip} bg-current!`}`} />
           {parts.check}
           <span className="flex w-[124px] shrink-0">{parts.time}</span>
-          <span className="flex min-w-0 flex-1 flex-col gap-1">
+          <span className="flex min-w-0 flex-1 flex-col">
             <span className={`truncate text-sm leading-5 font-semibold ${t.done ? 'text-ink-mute line-through' : 'text-ink'}`}>{title}</span>
-            <span className="flex min-w-0 items-center gap-2 text-xs text-ink-soft">
-              {typeChip}
-              {leadLink}
-              {t.context ? <span className="min-w-0 truncate text-ink-mute">{t.context}</span> : null}
-            </span>
+            {t.context ? <span className="truncate text-xs text-ink-mute">{t.context}</span> : null}
           </span>
-          <span className="flex w-[190px] shrink-0 items-center">{parts.who}</span>
-          {parts.actions}
+          <span className="flex w-[150px] shrink-0 truncate text-xs">{leadLink ?? <span className="text-ink-mute">No lead</span>}</span>
+          <span className="flex w-[120px] shrink-0 text-xs">{typeChip}</span>
+          <span className="flex w-[180px] shrink-0 items-center">{parts.who}</span>
+          <span className="flex w-[60px] shrink-0 justify-end">{parts.actions}</span>
         </article>
       )
+    // The board: kind and time on top, what to do, for which lead, then who has it.
     return (
       <article
         key={t.id}
@@ -275,17 +272,31 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
         } ${t.done ? 'opacity-70' : ''} ${mayEdit ? 'cursor-grab active:cursor-grabbing' : ''}`}
       >
         <span aria-hidden="true" className={`absolute inset-y-0 left-0 w-1 ${late ? 'bg-bad' : `${chip} bg-current!`}`} />
+        <div className="flex items-center justify-between gap-2 text-xs">
+          {typeChip}
+          {parts.time}
+        </div>
         <div className="flex items-start gap-2.5">
           {parts.check}
           <span className={`min-w-0 flex-1 text-sm leading-5 font-semibold break-words ${t.done ? 'text-ink-mute line-through' : 'text-ink'}`}>{title}</span>
-          {parts.time}
         </div>
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-[30px] text-xs text-ink-soft">
-          {typeChip}
-          {leadLink}
-          {t.context ? <span className="min-w-0 basis-full text-ink-mute">{t.context}</span> : null}
-        </div>
-        <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2 pl-[30px]">
+        {leadLink || t.context ? (
+          <dl className="m-0 grid grid-cols-[52px_1fr] gap-x-2 gap-y-1 rounded-lg bg-well px-2.5 py-2 text-xs">
+            {leadLink ? (
+              <>
+                <dt className="text-ink-mute">Lead</dt>
+                <dd className="m-0 min-w-0 truncate">{leadLink}</dd>
+              </>
+            ) : null}
+            {t.context ? (
+              <>
+                <dt className="text-ink-mute">Note</dt>
+                <dd className="m-0 min-w-0 text-ink-soft">{t.context}</dd>
+              </>
+            ) : null}
+          </dl>
+        ) : null}
+        <div className="flex items-center justify-between gap-2 border-t border-line-soft pt-2">
           {parts.who}
           {parts.actions}
         </div>
@@ -300,7 +311,18 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
           {title}
           <span className="rounded-full bg-chip px-1.5 text-[11px] text-ink-mute">{items.length}</span>
         </h2>
-        <div className="flex flex-col gap-2">{items.map((t) => card(t))}</div>
+        <Card className="overflow-hidden p-0!">
+          <div aria-hidden="true" className="hidden items-center gap-3 border-b border-line-soft bg-well py-2 pr-2 pl-4 text-[11px] font-semibold tracking-wide text-ink-mute uppercase md:flex">
+            <span className="w-5 shrink-0" />
+            <span className="w-[124px] shrink-0">When</span>
+            <span className="flex-1">Task</span>
+            <span className="w-[150px] shrink-0">Lead</span>
+            <span className="w-[120px] shrink-0">Type</span>
+            <span className="w-[180px] shrink-0">Assigned to</span>
+            <span className="w-[60px] shrink-0" />
+          </div>
+          <div className="divide-y divide-line-soft">{items.map((t) => card(t))}</div>
+        </Card>
       </section>
     ) : null
 
@@ -389,8 +411,10 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
                 onDrop={c.date && mayEdit ? dropOn(c.date, c.title) : undefined}
                 className={`flex min-h-[50vh] flex-col gap-2.5 rounded-[14px] bg-well p-3 ${over === c.id ? 'outline-2 outline-dashed outline-rail' : ''}`}
               >
-                <h2 className={`m-0 flex items-center gap-2 px-1 text-sm font-semibold ${c.tone}`}>
+                <h2 className={`m-0 flex items-center gap-2 border-b border-line pb-2 px-1 text-sm font-semibold ${c.tone}`}>
+                  <span aria-hidden="true" className={`h-2 w-2 rounded-full ${c.id === 'overdue' ? 'bg-bad' : c.id === 'today' ? 'bg-plum' : 'bg-ink-mute'}`} />
                   {c.title}
+                  {c.id === 'today' || c.id === 'tomorrow' ? <span className="text-xs font-normal text-ink-mute">{shortDay(c.date!)}</span> : null}
                   <span className="ml-auto rounded-full bg-surface px-2.5 py-0.5 text-xs font-semibold text-ink-soft">{c.items.length}</span>
                 </h2>
                 {c.items.map((t) => card(t, true))}
@@ -413,7 +437,9 @@ export default function Tasks({ go }: { go: (r: Route) => void }) {
             <span className="group-open:hidden">Show {done.length} done</span>
             <span className="hidden group-open:inline">Hide done</span>
           </summary>
-          <div className="mt-2 flex flex-col gap-2">{done.map((t) => card(t))}</div>
+          <Card className="mt-2 overflow-hidden p-0!">
+            <div className="divide-y divide-line-soft">{done.map((t) => card(t))}</div>
+          </Card>
         </details>
       ) : null}
 

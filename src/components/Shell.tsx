@@ -1,5 +1,6 @@
-import { Fragment, useEffect, useReducer, useState, type ReactNode } from 'react'
-import { BarChart3, Bell, CalendarHeart, Gem, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, Repeat, Store } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { Fragment, useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
+import { BarChart3, Bell, Bookmark, BookmarkCheck, CalendarHeart, Trash2, X, Gem, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, Store } from 'lucide-react'
 import { canAs, DOC, PREVIEW, useCrm } from '../data/db'
 import { getOrders } from '../data/crm'
 import { LEADS, OPEN_LEAD, TASKS, VISITS, dayIso, leadNo } from '../data/store'
@@ -13,6 +14,8 @@ import {
   IconSettings,
   IconTasks,
 } from './icons'
+import { useDismiss } from './ui'
+import { TicketButton } from './Ticket'
 import emblem from '../assets/emblem.png'
 import wordmark from '../assets/wordmark.png'
 
@@ -35,7 +38,6 @@ export type Route =
   | 'leads'
   | 'kanban'
   | 'lead'
-  | 'reengage'
   | 'campaigns'
   | 'campaign'
   | 'tasks'
@@ -80,7 +82,7 @@ const NOT_MANAGER: Route[] = ['campaigns', 'campaign', 'reports', 'collections']
 export const routeOpen = (role: Role, r: Route) =>
   role === 'owner' ||
   (!(role === 'manager' && NOT_MANAGER.includes(r)) &&
-    !((role === 'sales' || role === 'bdm') && (r === 'reengage' || r === 'reports' || r === 'collections')) &&
+    !((role === 'sales' || role === 'bdm') && (r === 'reports' || r === 'collections')) &&
     (!SECTION[r] || canAs(role, `${SECTION[r]}.open`) === true))
 
 function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
@@ -158,7 +160,6 @@ function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
     { route: 'visits', label: 'Studio visits', icon: <Store size={18} />, section: 'Showroom' },
     { route: 'collections', label: 'Collections', icon: <Gem size={18} />, section: 'Showroom' },
     { route: 'campaigns', label: 'Campaigns', icon: <IconCampaigns />, also: ['campaign'], section: 'Marketing' },
-    { route: 'reengage', label: 'Re-engagement', icon: <Repeat size={18} />, section: 'Marketing' },
     { route: 'events', label: 'Events', icon: <CalendarHeart size={18} />, also: ['event'], section: 'Marketing' },
     { route: 'reports', label: 'Reports', icon: <BarChart3 size={18} />, section: 'Insights' },
   ]
@@ -339,6 +340,7 @@ function ProfileCard({ role, mini, go, withTop }: { role: Role; mini: boolean; g
         )}
         <span className={`flex shrink-0 items-center gap-0.5 ${mini ? 'flex-col' : ''}`}>
           <Alerts go={go} mini={mini} />
+          {me.role === 'owner' || me.role === 'manager' ? <TicketButton /> : null}
           <button
             type="button"
             onClick={() => logout()}
@@ -463,8 +465,14 @@ function updatesNow(): Update[] {
   return out.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 80)
 }
 
-/** What this person has read, per browser: everything up to upTo, plus single ids; popped = newest update shown as a desktop alert. */
-type Seen = { upTo: string; read: string[]; popped: string }
+/**
+ * What this person did with the feed, per browser: everything up to upTo is read, plus single ids;
+ * popped = newest update shown as a desktop alert; saved = bookmarked updates (kept as copies, so they
+ * outlive the 30-day feed); hidden = deleted ids; cleared = "Clear all" time, older unsaved updates go.
+ */
+/** seenAlerts: the "Needs your attention" items already looked at (id + text, so a changed count shows again). */
+type Seen = { upTo: string; read: string[]; popped: string; saved?: Update[]; hidden?: string[]; cleared?: string; seenAlerts?: string[] }
+const alertKey = (a: { id: string; text: string }) => `${a.id}|${a.text}`
 const seenKey = () => `bell.${SESSION.user!.name}`
 function getSeen(): Seen {
   try {
@@ -478,8 +486,17 @@ function getSeen(): Seen {
   setSeen(s)
   return s
 }
-const setSeen = (s: Seen) => localStorage.setItem(seenKey(), JSON.stringify({ ...s, read: s.read.slice(-300) }))
+const setSeen = (s: Seen) =>
+  localStorage.setItem(seenKey(), JSON.stringify({ ...s, read: s.read.slice(-300), hidden: (s.hidden ?? []).slice(-300), saved: (s.saved ?? []).slice(0, 100) }))
+const patchSeen = (f: (s: Seen) => Partial<Seen>) => {
+  const s = getSeen()
+  setSeen({ ...s, ...f(s) })
+}
 const unread = (u: Update, s: Seen) => u.at > s.upTo && !s.read.includes(u.id)
+const isSaved = (u: Update, s: Seen) => !!s.saved?.some((x) => x.id === u.id)
+/** The feed minus deleted and cleared updates; bookmarked ones always stay. */
+const visible = (all: Update[], s: Seen) =>
+  all.filter((u) => isSaved(u, s) || (!s.hidden?.includes(u.id) && (!s.cleared || u.at > s.cleared)))
 
 const since = (at: string) => {
   const m = Math.round((Date.now() - new Date(at).getTime()) / 60e3)
@@ -487,23 +504,98 @@ const since = (at: string) => {
 }
 const canPop = () => typeof Notification !== 'undefined'
 
+/** Where the notification panel sits and how big it is, once moved or resized; kept in the browser. */
+type Box = { left: number; top: number; w: number; h: number }
+const BOX_KEY = 'alerts.box'
+const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n))
+/** Keep the panel on screen and at a usable size. */
+const fit = (b: Box): Box => {
+  const w = clamp(b.w, 300, innerWidth - 16)
+  const h = clamp(b.h, 240, innerHeight - 16)
+  return { w, h, left: clamp(b.left, 8, innerWidth - w - 8), top: clamp(b.top, 8, innerHeight - h - 8) }
+}
+/** Beside the sidebar, at the bottom. */
+const homeBox = (mini: boolean): Box => {
+  const h = Math.min(560, Math.round(innerHeight * 0.8))
+  return fit({ left: mini ? 68 : 228, top: innerHeight - 12 - h, w: 380, h })
+}
+const savedBox = (): Box | null => {
+  try {
+    const b = JSON.parse(localStorage.getItem(BOX_KEY) ?? 'null')
+    return b && [b.left, b.top, b.w, b.h].every(Number.isFinite) ? fit(b) : null
+  } catch {
+    return null
+  }
+}
+
 function Alerts({ go, mini }: { go: (r: Route) => void; mini: boolean }) {
   const version = useCrm()
   const [, redraw] = useReducer((x: number) => x + 1, 0)
+  const [show, setShow] = useState(false)
+  const [tab, setTab] = useState<'all' | 'unread' | 'saved'>('all')
+  const box = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  // null: the default spot beside the sidebar. Set once the person drags or resizes the panel.
+  const [place, setPlace] = useState<Box | null>(savedBox)
+  const rect = place ?? homeBox(mini)
+  useEffect(() => {
+    if (place) localStorage.setItem(BOX_KEY, JSON.stringify(place))
+    else localStorage.removeItem(BOX_KEY)
+  }, [place])
+  // Keep it on screen when the window shrinks.
+  useEffect(() => {
+    const onResize = () => setPlace((p) => (p ? fit(p) : p))
+    addEventListener('resize', onResize)
+    return () => removeEventListener('resize', onResize)
+  }, [])
+  /**
+   * Drag the title bar to move, or the top-right grip to resize: there the bottom-left corner stays put,
+   * so the panel grows right and up from where it sits beside the sidebar.
+   */
+  const drag = (resize: boolean) => (e: React.PointerEvent) => {
+    if (e.button !== 0 || (!resize && (e.target as HTMLElement).closest('button'))) return
+    e.preventDefault()
+    e.stopPropagation()
+    const start = { x: e.clientX, y: e.clientY, ...rect }
+    const bottom = start.top + start.h
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - start.x
+      const dy = ev.clientY - start.y
+      if (!resize) return setPlace(fit({ ...start, left: start.left + dx, top: start.top + dy }))
+      const w = clamp(start.w + dx, 300, innerWidth - start.left - 8)
+      const h = clamp(start.h - dy, 240, bottom - 8)
+      setPlace({ left: start.left, top: bottom - h, w, h })
+    }
+    const up = () => {
+      removeEventListener('pointermove', move)
+      removeEventListener('pointerup', up)
+    }
+    addEventListener('pointermove', move)
+    addEventListener('pointerup', up)
+  }
+  const hide = useCallback(() => setShow(false), [])
+  useDismiss(box, show, hide, panel)
   const list = alertsNow()
-  const updates = updatesNow()
   const seen = getSeen()
-  const fresh = updates.filter((u) => unread(u, seen))
+  const feed = visible(updatesNow(), seen)
+  const fresh = feed.filter((u) => unread(u, seen))
+  const saved = seen.saved ?? []
+  const shown = tab === 'saved' ? saved : tab === 'unread' ? fresh : feed
   const open = (to: { lead?: string; route?: Route }) => {
+    setShow(false)
     if (!to.lead) return go(to.route ?? 'tasks')
     OPEN_LEAD.id = to.lead
     go('lead')
+  }
+  const act = (f: (s: Seen) => Partial<Seen>) => {
+    patchSeen(f)
+    redraw()
   }
 
   // Desktop alerts for updates newer than the last one shown, while the app is open in a tab.
   useEffect(() => {
     const s = getSeen()
-    const news = updatesNow().filter((u) => u.at > s.popped && unread(u, s))
+    const news = visible(updatesNow(), s).filter((u) => u.at > s.popped && unread(u, s))
     if (!news.length) return
     setSeen({ ...s, popped: news[0].at })
     if (!canPop() || Notification.permission !== 'granted') return
@@ -511,7 +603,7 @@ function Alerts({ go, mini }: { go: (r: Route) => void; mini: boolean }) {
       const n = new Notification('Salvera', { body: u.text, tag: u.id })
       n.onclick = () => {
         window.focus()
-        setSeen({ ...getSeen(), read: [...getSeen().read, u.id] })
+        patchSeen((x) => ({ read: [...x.read, u.id] }))
         if (u.lead || u.route) open(u)
         n.close()
       }
@@ -523,15 +615,25 @@ function Alerts({ go, mini }: { go: (r: Route) => void; mini: boolean }) {
     return () => clearInterval(t)
   }, [])
 
-  const count = list.length + fresh.length
-  const close = (e: { currentTarget: HTMLElement }) => e.currentTarget.closest('details')?.removeAttribute('open')
-  const head = 'm-0 px-2.5 pt-1 pb-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase'
+  // Attention items stay listed while they hold, but count in the badge only until the panel is opened.
+  const newAlerts = list.filter((a) => !(seen.seenAlerts ?? []).includes(alertKey(a)))
+  const count = newAlerts.length + fresh.length
+  const head = 'm-0 px-3 pt-1 pb-1.5 text-[11px] font-semibold tracking-[0.06em] text-ink-mute uppercase'
+  const small = 'cursor-pointer rounded-md border-0 bg-transparent px-2 py-1 text-xs font-semibold text-plum hover:bg-ground'
+  const icon = 'flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-ink-mute hover:bg-well hover:text-ink'
   return (
-    <details className="group">
-      <summary
+    <div ref={box}>
+      <button
+        type="button"
         aria-label={`Notifications: ${count}`}
+        aria-expanded={show}
+        aria-haspopup="dialog"
         title="Notifications"
-        className="relative flex h-8 w-8 cursor-pointer list-none items-center justify-center rounded-full text-rail-mute hover:bg-white/10 hover:text-white group-open:bg-white/10 group-open:text-white [&::-webkit-details-marker]:hidden"
+        onClick={() => {
+          if (!show && newAlerts.length) act(() => ({ seenAlerts: list.map(alertKey) }))
+          setShow(!show)
+        }}
+        className={`relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border-0 hover:bg-white/10 hover:text-white ${show ? 'bg-white/10 text-white' : 'bg-transparent text-rail-mute'}`}
       >
         <Bell size={15} />
         {count ? (
@@ -539,82 +641,158 @@ function Alerts({ go, mini }: { go: (r: Route) => void; mini: boolean }) {
             {count > 99 ? '99+' : count}
           </span>
         ) : null}
-      </summary>
-      {/* Fixed, so the sidebar's scroll box does not clip it. */}
-      <div className={`fixed bottom-3 z-50 max-h-[75vh] w-[360px] max-w-[90vw] overflow-y-auto rounded-xl border border-line bg-surface p-2 shadow-xl ${mini ? 'left-[68px]' : 'left-[228px]'}`}>
-        <p className={head}>Needs your attention</p>
-        {list.length ? (
-          list.map((a) => (
-            <button
-              key={a.id}
-              type="button"
-              onClick={(e) => {
-                close(e)
-                open(a)
-              }}
-              className="block w-full cursor-pointer rounded-lg border-0 bg-transparent px-2.5 py-2 text-left text-[13px] text-ink hover:bg-ground"
-            >
-              {a.text}
-            </button>
-          ))
-        ) : (
-          <p className="m-0 px-2.5 py-2 text-[13px] text-ink-mute">Nothing needs you right now.</p>
-        )}
-
-        <div className="mt-2 flex items-center justify-between border-t border-line-soft pt-2">
-          <p className={head}>Updates{fresh.length ? ` · ${fresh.length} new` : ''}</p>
-          {fresh.length ? (
-            <button
-              type="button"
-              onClick={() => {
-                setSeen({ ...getSeen(), upTo: new Date().toISOString(), read: [] })
-                redraw()
-              }}
-              className="mr-1 cursor-pointer rounded-md border-0 bg-transparent px-2 py-1 text-xs font-semibold text-plum hover:bg-ground"
-            >
-              Mark all read
-            </button>
-          ) : null}
-        </div>
-        {canPop() && Notification.permission === 'default' ? (
-          <button
-            type="button"
-            onClick={() => Notification.requestPermission().then(redraw)}
-            className="mx-2.5 mb-1.5 cursor-pointer rounded-md border border-line bg-ground px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-well"
+      </button>
+      {/* Fixed beside the sidebar, above the page, so the sidebar's scroll box does not clip it and it does not push layout. */}
+      {show ? createPortal(
+        <div
+          ref={panel}
+          role="dialog"
+          aria-label="Notifications"
+          style={{ left: rect.left, top: rect.top, width: rect.w, height: rect.h }}
+          className="fixed z-[70] flex flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-2xl"
+        >
+          <span
+            onPointerDown={drag(true)}
+            aria-hidden="true"
+            title="Drag to resize"
+            className="absolute top-0 right-0 z-10 h-4 w-4 cursor-nesw-resize touch-none"
           >
-            Turn on desktop alerts
-          </button>
-        ) : canPop() && Notification.permission === 'denied' ? (
-          <p className="m-0 px-2.5 pb-1.5 text-xs text-ink-mute">Desktop alerts are blocked for this site in your browser settings.</p>
-        ) : null}
-        {updates.length ? (
-          updates.map((u) => {
-            const isNew = unread(u, seen)
-            return (
+            <svg viewBox="0 0 16 16" className="h-4 w-4 text-ink-mute">
+              <path d="M6 2h8v8M10 2h4v4" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+            </svg>
+          </span>
+          <div
+            onPointerDown={drag(false)}
+            onDoubleClick={() => setPlace(null)}
+            title="Drag to move · drag the top-right corner to resize · double-click to reset"
+            className="flex cursor-move touch-none items-center justify-between border-b border-line-soft px-3 py-2.5 select-none"
+          >
+            <span className="text-sm font-semibold text-ink">Notifications</span>
+            <button type="button" aria-label="Close notifications" onClick={hide} className={icon}>
+              <X size={15} />
+            </button>
+          </div>
+          <div className="flex-1 overflow-y-auto py-2">
+            {list.length ? (
+              <section className="mx-2 mb-2 rounded-lg bg-ground p-1.5">
+                <p className={head}>Needs your attention · {list.length}</p>
+                {list.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    onClick={() => open(a)}
+                    className="flex w-full cursor-pointer items-start gap-2 rounded-md border-0 bg-transparent px-2 py-1.5 text-left text-[13px] text-ink hover:bg-surface"
+                  >
+                    <span aria-hidden="true" className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-bad" />
+                    <span className="min-w-0 flex-1">{a.text}</span>
+                  </button>
+                ))}
+              </section>
+            ) : null}
+
+            <div className="flex items-center gap-1 px-3 pb-2">
+              <div role="tablist" aria-label="Show" className="flex gap-0.5 rounded-lg bg-chip p-0.5">
+                {(
+                  [
+                    ['all', `All`],
+                    ['unread', `Unread${fresh.length ? ` ${fresh.length}` : ''}`],
+                    ['saved', `Saved${saved.length ? ` ${saved.length}` : ''}`],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    aria-selected={tab === id}
+                    onClick={() => setTab(id)}
+                    className={`cursor-pointer rounded-md border-0 px-2.5 py-1 text-xs ${tab === id ? 'bg-surface font-semibold text-ink shadow-sm' : 'bg-transparent font-medium text-ink-soft'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <span className="flex-1" />
+              {fresh.length ? (
+                <button type="button" onClick={() => act(() => ({ upTo: new Date().toISOString(), read: [] }))} className={small}>
+                  Mark all read
+                </button>
+              ) : null}
+              {tab !== 'saved' && feed.some((u) => !isSaved(u, seen)) ? (
+                <button type="button" onClick={() => act(() => ({ cleared: new Date().toISOString(), upTo: new Date().toISOString(), read: [] }))} className={small}>
+                  Clear all
+                </button>
+              ) : null}
+            </div>
+            {canPop() && Notification.permission === 'default' ? (
               <button
-                key={u.id}
                 type="button"
-                onClick={(e) => {
-                  close(e)
-                  setSeen({ ...getSeen(), read: [...getSeen().read, u.id] })
-                  redraw()
-                  open(u)
-                }}
-                className={`flex w-full cursor-pointer items-start gap-2 rounded-lg border-0 bg-transparent px-2.5 py-2 text-left text-[13px] hover:bg-ground ${isNew ? 'text-ink' : 'text-ink-soft'}`}
+                onClick={() => Notification.requestPermission().then(redraw)}
+                className="mx-3 mb-2 cursor-pointer rounded-md border border-line bg-ground px-2.5 py-1.5 text-xs font-semibold text-ink hover:bg-well"
               >
-                <span aria-hidden="true" className={`mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full ${isNew ? 'bg-plum' : 'bg-transparent'}`} />
-                <span className={`min-w-0 flex-1 ${isNew ? 'font-medium' : ''}`}>
-                  {isNew ? <span className="sr-only">New: </span> : null}
-                  {u.text}
-                </span>
-                <span className="shrink-0 text-[11px] text-ink-mute">{since(u.at)}</span>
+                Turn on desktop alerts
               </button>
-            )
-          })
-        ) : (
-          <p className="m-0 px-2.5 py-2 text-[13px] text-ink-mute">No updates in the last {FEED_DAYS} days.</p>
-        )}
-      </div>
-    </details>
+            ) : null}
+            {shown.length ? (
+              <ul className="m-0 flex list-none flex-col gap-0.5 px-2 p-0">
+                {shown.map((u) => {
+                  const isNew = unread(u, seen)
+                  const keep = isSaved(u, seen)
+                  return (
+                    <li key={u.id} className={`group/n flex items-start gap-1 rounded-lg pr-1 ${isNew ? 'bg-plum/[0.06]' : ''} hover:bg-ground`}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          patchSeen((x) => ({ read: [...x.read, u.id] }))
+                          open(u)
+                        }}
+                        className="flex min-w-0 flex-1 cursor-pointer items-start gap-2 border-0 bg-transparent py-2 pl-2.5 text-left text-[13px]"
+                      >
+                        <span aria-hidden="true" className={`mt-1.5 h-2 w-2 shrink-0 rounded-full ${isNew ? 'bg-plum' : 'border border-line bg-transparent'}`} />
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className={isNew ? 'font-semibold text-ink' : 'text-ink-soft'}>
+                            {isNew ? <span className="sr-only">Unread: </span> : null}
+                            {u.text}
+                          </span>
+                          <span className="text-[11px] text-ink-mute">{since(u.at)} ago{isNew ? '' : ' · read'}</span>
+                        </span>
+                      </button>
+                      <span className="flex shrink-0 gap-0.5 pt-1.5">
+                        <button
+                          type="button"
+                          aria-label={keep ? 'Remove bookmark' : 'Bookmark'}
+                          aria-pressed={keep}
+                          title={keep ? 'Remove bookmark' : 'Bookmark'}
+                          onClick={() => act((x) => ({ saved: keep ? (x.saved ?? []).filter((y) => y.id !== u.id) : [u, ...(x.saved ?? [])] }))}
+                          className={`${icon} ${keep ? 'text-plum' : ''}`}
+                        >
+                          {keep ? <BookmarkCheck size={14} /> : <Bookmark size={14} />}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete notification"
+                          title="Delete"
+                          onClick={() =>
+                            act((x) => ({ hidden: [...(x.hidden ?? []), u.id], read: [...x.read, u.id], saved: (x.saved ?? []).filter((y) => y.id !== u.id) }))
+                          }
+                          className={icon}
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </span>
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="m-0 px-3 py-6 text-center text-[13px] text-ink-mute">
+                {tab === 'saved' ? 'Bookmark an update to keep it here.' : tab === 'unread' ? 'You are all caught up.' : `No updates in the last ${FEED_DAYS} days.`}
+              </p>
+            )}
+          </div>
+        </div>,
+        document.body,
+      )
+      : null}
+    </div>
   )
 }

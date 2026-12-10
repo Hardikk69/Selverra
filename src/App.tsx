@@ -20,7 +20,6 @@ const Campaigns = lazy(() => import('./pages/Campaigns'))
 const EventDetail = lazy(() => import('./pages/Events').then((m) => ({ default: m.EventDetail })))
 const EventsList = lazy(() => import('./pages/Events').then((m) => ({ default: m.EventsList })))
 const Reports = lazy(() => import('./pages/Reports'))
-const Reengagement = lazy(() => import('./pages/Reengagement'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Visits = lazy(() => import('./pages/Visits'))
 
@@ -29,7 +28,6 @@ const ROUTES: Route[] = [
   'leads',
   'kanban',
   'lead',
-  'reengage',
   'campaigns',
   'campaign',
   'tasks',
@@ -86,8 +84,6 @@ export default function App() {
         return <LeadsKanban go={go} />
       case 'lead':
         return <LeadDetail go={go} />
-      case 'reengage':
-        return <Reengagement />
       case 'campaigns':
         return <Campaigns go={go} />
       case 'campaign':

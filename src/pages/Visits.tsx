@@ -7,7 +7,7 @@ import { Card, CardHead, PageHead, Pill, Segmented, Toast } from '../components/
 import { SESSION } from '../data/auth'
 import { can, DOC, save, useCrm, type Op } from '../data/db'
 import { LEADS, MEMBERS, OPEN_LEAD, SALESPEOPLE, dayIso, leadBase, phoneKey, waLink } from '../data/store'
-import type { Lead } from '../data/types'
+import { COLLECTIONS, type Lead } from '../data/types'
 
 const BTN = 'min-h-8 cursor-pointer whitespace-nowrap rounded-lg border border-line bg-surface px-2.5 text-[12px] font-semibold text-ink disabled:opacity-50'
 const INPUT = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
@@ -45,6 +45,11 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
   const upcoming = booked.filter((v) => v.at.slice(0, 10) > today)
   const waiting = todays.filter((v) => !v.e.visit?.arrived && !v.e.visit?.noShow)
   const inStore = todays.filter((v) => v.e.visit?.arrived)
+  // Walk-ins: people who came in without a booking, the last 30 days, newest first.
+  const since = dayIso(-30)
+  const walkIns = booked
+    .filter((v) => (v.l.source === 'Walk-in & phone' || v.l.id.startsWith('walkin-')) && v.e.visit?.arrived && v.at.slice(0, 10) >= since)
+    .reverse()
 
   const act = (l: Lead, state: 'confirmed' | 'arrived' | 'no-show' | 'left', ok: string) => {
     const err = save([{ t: 'visit', id: l.id, name: l.name, state, consultant: state === 'arrived' ? consultant[l.id] || l.rep : undefined }])
@@ -253,6 +258,16 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
               Phone
               <input className={INPUT} type="tel" value={w.phone} onChange={(e) => setW({ ...w, phone: e.target.value })} />
             </label>
+            {!known ? (
+              <label className={LABEL}>
+                Interested in
+                <select className={INPUT} value={w.collection} onChange={(e) => setW({ ...w, collection: e.target.value })}>
+                  {['—', ...COLLECTIONS].map((x) => (
+                    <option key={x}>{x}</option>
+                  ))}
+                </select>
+              </label>
+            ) : null}
             {mode === 'later' ? (
               <label className={LABEL}>
                 Visit date and time
@@ -277,6 +292,53 @@ export default function Visits({ go }: { go: (r: Route) => void }) {
           </form>
         </Card>
       </section>
+
+      <Card className="flex flex-col">
+        <CardHead title="Walk-ins" aside={`${walkIns.length} in the last 30 days`} />
+        {walkIns.length ? (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] border-collapse text-left text-[13px]">
+              <thead>
+                <tr className="text-[11px] font-semibold tracking-wide text-ink-mute uppercase">
+                  {['Came in', 'Name', 'Phone', 'Interested in', 'Consultant', 'Result'].map((h) => (
+                    <th key={h} className="border-b border-line-soft py-2 pr-3 font-semibold">
+                      {h}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {walkIns.map(({ l, e, at }) => (
+                  <tr key={l.id} className="border-b border-line-soft last:border-0">
+                    <td className="py-2.5 pr-3 whitespace-nowrap tabular-nums text-ink-soft">
+                      {new Date(at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })} · {timeOf(at)}
+                    </td>
+                    <td className="py-2.5 pr-3">
+                      <a href="#/lead" onClick={(ev) => (ev.preventDefault(), open(l))} className="font-semibold text-ink no-underline hover:underline">
+                        {l.name}
+                      </a>
+                    </td>
+                    <td className="py-2.5 pr-3 whitespace-nowrap text-ink-soft">{l.phone}</td>
+                    <td className="py-2.5 pr-3 text-ink-soft">{l.collection}</td>
+                    <td className="py-2.5 pr-3 text-ink-soft">{e.visit?.consultant || l.rep}</td>
+                    <td className="py-2.5 pr-3">
+                      {e.purchase ? (
+                        <Pill tone="bg-[#DCF5E3] text-good">Bought ₹{e.purchase.amount.toLocaleString('en-IN')}</Pill>
+                      ) : e.visit?.outcome ? (
+                        <span className="text-xs text-ink-mute">{e.visit.outcome}</span>
+                      ) : (
+                        <Pill tone="bg-[#E6F3FA] text-[#0B5A80]">In store</Pill>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <p className="m-0 text-[13px] text-ink-mute">No walk-ins yet. Check someone in with “In store now” above.</p>
+        )}
+      </Card>
 
       {buying ? (
         <StageDialog

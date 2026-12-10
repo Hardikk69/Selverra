@@ -1,5 +1,6 @@
 // Export, import and add-lead: the dialogs behind the Leads page buttons, and the import panel on Sync Data.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Download } from 'lucide-react'
 import { collectionIn } from '../data/meta'
 import {
   CAMPAIGNS,
@@ -20,6 +21,7 @@ import { download, readSheet, type Rows } from '../lib/sheet'
 import { AI_LABELS } from '../data/score'
 import { MultiSelect, Select } from './ui'
 import { SESSION } from '../data/auth'
+import { fieldError } from '../data/db'
 
 const PRIMARY =
   'min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 text-[13px] font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50'
@@ -174,6 +176,11 @@ const newId = (i = 0) => `crm-${Date.now().toString(36)}-${i}`
 
 const FIELDS = ['Full name', 'Phone', 'Email', 'Instagram / Meta name', 'Collection', 'Campaign', 'Source', 'Stage', 'Status', 'Salesperson', 'Note', 'Skip this column'] as const
 type Field = (typeof FIELDS)[number]
+/** The import template: every heading the import reads, with one example row to copy. */
+const TEMPLATE = [
+  FIELDS.filter((f) => f !== 'Skip this column'),
+  ['Priya Shah', '+91 98250 12345', 'priya@example.com', '@priya.shah', 'Bridal', 'Diwali 2026', 'Walk-in & phone', 'New lead', 'Warm', '', 'Wants a choker for her wedding in March'],
+]
 
 /** The CRM field a column heading most likely means. */
 export function guess(h: string): Field {
@@ -229,6 +236,7 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
     let updated = 0
     let dupes = 0
     let blank = 0
+    let invalid = 0
     body.forEach((row, i) => {
       // Several columns can feed one field: First name + Last name, two note columns.
       const get = (f: Field) =>
@@ -239,6 +247,7 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
       const name = get('Full name')
       const phone = get('Phone')
       if (!name && !phone) return void blank++
+      if (fieldError('phone', phone) || fieldError('email', get('Email'))) return void invalid++
       const stage = STAGES.find((s) => s.toLowerCase() === get('Stage').toLowerCase())
       const status = (['Hot', 'Warm', 'Cold'] as const).find((s) => s.toLowerCase() === get('Status').toLowerCase())
       const rep =
@@ -283,8 +292,13 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
       if (phone) byPhone.set(phoneKey(phone), lead)
       added++
     })
-    saveAddedLeads(out)
-    const skipped = [dupes && `${dupes} already in the CRM`, blank && `${blank} without a name or phone`].filter(Boolean)
+    const error = saveAddedLeads(out)
+    if (error) return onDone(`Import failed: ${error}`)
+    const skipped = [
+      dupes && `${dupes} already in the CRM`,
+      blank && `${blank} without a name or phone`,
+      invalid && `${invalid} with an invalid phone or email`,
+    ].filter(Boolean)
     onDone(`Imported ${added} leads${updated ? `, updated ${updated}` : ''}${skipped.length ? `. Skipped ${skipped.join(' and ')}` : ''}.`)
     setFile(null)
   }
@@ -293,11 +307,12 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
     <div className="flex flex-col gap-5">
       <section className="flex flex-col gap-2">
         <h3 className={STEP}>1. File</h3>
+        <div className="flex items-stretch gap-2">
         <label
           onDragOver={(e) => (e.preventDefault(), setOver(true))}
           onDragLeave={() => setOver(false)}
           onDrop={(e) => (e.preventDefault(), setOver(false), void choose(e.dataTransfer.files[0]))}
-          className={`flex cursor-pointer items-center gap-3 rounded-xl border border-dashed px-4 py-3.5 focus-within:outline-2 focus-within:outline-plum ${
+          className={`flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-xl border border-dashed px-4 py-3.5 focus-within:outline-2 focus-within:outline-plum ${
             over ? 'border-plum bg-well' : 'border-[#DCD5D1] bg-well/60 hover:bg-well'
           }`}
         >
@@ -318,6 +333,17 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
           </span>
           <span className={`${SECONDARY} hidden shrink-0 items-center sm:flex`}>{file ? 'Change file' : 'Browse'}</span>
         </label>
+        <button
+          type="button"
+          onClick={() => download(TEMPLATE, 'selverra-leads-template', 'xlsx')}
+          aria-label="Download the template sheet"
+          title="Download a template sheet with the expected column headings"
+          className={`${SECONDARY} flex shrink-0 items-center gap-1.5 self-center`}
+        >
+          <Download size={16} />
+          <span className="hidden md:inline">Template</span>
+        </button>
+        </div>
         {error ? (
           <p role="alert" className="m-0 text-xs font-semibold text-bad">
             {error}
@@ -398,8 +424,11 @@ export function AddLeadDialog({ onClose, onAdded }: { onClose: () => void; onAdd
   const set = (k: keyof typeof v) => (x: string) => setV((p) => ({ ...p, [k]: x }))
   const dupe = phoneKey(v.phone).length >= 7 ? LEADS.find((l) => phoneKey(l.phone) === phoneKey(v.phone)) : undefined
   const ok = v.name.trim() && (v.phone.trim() || v.email.trim())
+  const [err, setErr] = useState('')
 
   const save = () => {
+    const bad = fieldError('phone', v.phone) ?? fieldError('email', v.email)
+    if (bad) return setErr(bad)
     const lead: Lead = {
       ...leadBase(new Date().toISOString()),
       id: newId(),
@@ -415,7 +444,8 @@ export function AddLeadDialog({ onClose, onAdded }: { onClose: () => void; onAdd
       answers: v.note.trim() ? [['Note', v.note.trim()]] : [],
       thread: [],
     }
-    saveAddedLeads([lead])
+    const error = saveAddedLeads([lead])
+    if (error) return setErr(error)
     onAdded(lead)
   }
 
@@ -485,6 +515,11 @@ export function AddLeadDialog({ onClose, onAdded }: { onClose: () => void; onAdd
           </label>
         </section>
 
+        {err ? (
+          <p role="alert" className="m-0 text-sm text-bad">
+            {err}
+          </p>
+        ) : null}
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-4">
           <p className="m-0 max-w-[300px] text-xs text-ink-mute">Saved for the whole team.</p>
           <span className="ml-auto flex gap-2.5">

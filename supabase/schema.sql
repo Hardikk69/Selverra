@@ -265,15 +265,8 @@ create table if not exists public.activity_log (
 );
 create index if not exists activity_log_lead on public.activity_log (lead_id);
 
-create table if not exists public.reengage_batches (
-  id         text primary key,
-  name       text,
-  occasion   text,
-  count      numeric,
-  created_at timestamptz,
-  template   text,
-  extra      jsonb
-);
+-- Re-engagement was removed; this clears its old data.
+drop table if exists public.reengage_batches;
 
 create table if not exists public.teams (
   id         text primary key,

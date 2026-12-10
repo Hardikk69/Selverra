@@ -5,7 +5,8 @@
 import type { MetaData, Social } from '../../server/meta'
 import { attribute, DEST, psidOf } from '../../server/scope'
 import { inr } from '../lib/format'
-import { AD_SETS, CAMPAIGNS, DAILY, LEADS, SYNC, leadBase as base } from './store'
+import { validDate } from '../../server/valid'
+import { AD_SETS, CAMPAIGNS, DAILY, FORM_INFO, LEADS, SYNC, leadBase as base, type FormInfo } from './store'
 import { COLLECTIONS, SOURCES, type Ad, type AdSet, type Campaign, type Lead } from './types'
 
 type Row = Record<string, any>
@@ -77,12 +78,52 @@ const toSocialLead = (s: Social, from: { campaign?: string; adset?: string; ad?:
   thread: s.thread,
 })
 
+/** Which form question feeds which lead field, by words in the question's name. First match wins. */
+const FORM_KEYS: [keyof FormInfo, RegExp][] = [
+  ['birthday', /birth|dob/],
+  ['anniversary', /anniversary|wedding_?date|marriage/],
+  ['address', /address|street/],
+  ['city', /city|town|area|location|locality|pin_?code|zip/],
+  ['budget', /budget|price|spend|range/],
+  ['occasion', /occasion|purpose|event|for_?what/],
+  ['interest', /interest|collection|looking|product|jewel|design|prefer/],
+]
+/**
+ * A typed date as YYYY-MM-DD, or ''. Meta's own date_of_birth is MM/DD/YYYY; a custom question is read
+ * the Indian way, DD/MM/YYYY.
+ */
+export const formDate = (v: string, metaField = false) => {
+  const t = v.trim()
+  if (validDate(t)) return t
+  const m = t.match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{4})$/)
+  if (!m) return ''
+  const [d, mo] = metaField ? [m[2], m[1]] : [m[1], m[2]]
+  const iso = `${m[3]}-${mo.padStart(2, '0')}-${d.padStart(2, '0')}`
+  return validDate(iso) ? iso : ''
+}
+/** The form answers that fill in lead fields: city, address, occasion, budget, key dates, interest. */
+export function formInfo(fields: Row[] | undefined): FormInfo {
+  const out: FormInfo = {}
+  for (const f of fields ?? []) {
+    const v = (f.values ?? []).filter(Boolean).join(', ').trim()
+    const name = String(f.name ?? '').toLowerCase()
+    if (!v || CONTACT_FIELDS.includes(name)) continue
+    const key = FORM_KEYS.find(([, re]) => re.test(name))?.[0]
+    if (!key || out[key]) continue
+    const val = key === 'birthday' || key === 'anniversary' ? formDate(v, name === 'date_of_birth') : v.slice(0, 300)
+    if (val) out[key] = val
+  }
+  return out
+}
+
 /** A form lead. chat = their Messenger conversation, which carries their Meta profile name. */
 function toLead(l: Row, adsets: Row[], chat?: Social): Lead {
   const field = (...names: string[]) =>
     (l.field_data as Row[] | undefined)?.find((f) => names.includes(f.name))?.values?.[0] ?? ''
   // Lead ads that run in Instagram Direct report platform "fb"; their ad set's destination shows they are Instagram form leads.
   const dest = String(adsets.find((x) => x.id === l.adset_id)?.destination_type ?? '')
+  const info = formInfo(l.field_data)
+  if (Object.keys(info).length) FORM_INFO.set(l.id, info)
   return {
     ...base(l.created_time),
     id: l.id,
@@ -100,7 +141,8 @@ function toLead(l: Row, adsets: Row[], chat?: Social): Lead {
     source: l.platform === 'ig' || DEST['Instagram DM'].test(dest) ? SOURCES[0] : SOURCES[1],
     campaign: l.campaign_name ?? 'No campaign',
     adset: l.adset_name ?? '—',
-    collection: collectionIn(l.form, l.campaign_name, l.adset_name, l.ad_name),
+    // What they said they are after comes first, then the form, campaign, ad set and ad names.
+    collection: [collectionIn(info.interest), collectionIn(l.form, l.campaign_name, l.adset_name, l.ad_name)].find((c) => c !== '—') ?? '—',
     answers: [
       ['Form', l.form] as [string, string],
       ...(l.ad_name ? [['Ad', l.ad_name] as [string, string]] : []),

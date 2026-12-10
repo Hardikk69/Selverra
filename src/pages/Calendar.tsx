@@ -100,7 +100,9 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
   /** Birthdays and anniversaries saved on the leads this user sees (lead page → contact card). */
   const keyDates = useMemo(() => {
     const out: KeyDate[] = []
+    const me = SESSION.user!
     for (const l of LEADS) {
+      if (me.role === 'sales' && l.rep !== me.name) continue
       const p = getProfile(l.id)
       const c = DOC.leads[l.id]?.contact
       for (const [kind, d] of [['Birthday', p.birthday || c?.birthday], ['Anniversary', p.anniversary || p.weddingDate || c?.anniversary]] as const)
@@ -136,7 +138,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
     const err = save([{ t: 'slot', slot: blocking }])
     if (err) return setToast(err)
     setBlocking(null)
-    setToast(`Reserved ${blocking.date} ${blocking.from} – ${blocking.endDate || blocking.date} ${blocking.to}. Managers see it on their calendar.`)
+    setToast(`Reserved ${blocking.date} ${blocking.from} – ${blocking.endDate || blocking.date} ${blocking.to}. The owner and managers see it on their calendar.`)
   }
   const [over, setOver] = useState<string | null>(null)
 
@@ -469,7 +471,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
                   {x.endDate && x.endDate !== x.date ? `${x.date} ${x.from} – ${x.endDate} ${x.to}` : `${x.from}–${x.to}`}
                   {x.note ? ` · ${x.note}` : ''}
                 </span>
-                {owner ? (
+                {owner || x.by === SESSION.user!.name ? (
                   <span className="flex gap-3 text-[11px] font-semibold">
                     <button type="button" onClick={() => setBlocking(x)} className="cursor-pointer border-0 bg-transparent p-0 text-plum underline">
                       Edit
@@ -483,14 +485,14 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
                     </button>
                   </span>
                 ) : (
-                  <span className="text-[11px] text-ink-mute">Book client visits for {x.by || ownerName} outside this time.</span>
+                  <span className="text-[11px] text-ink-mute">Book client visits with {x.by || ownerName} outside this time.</span>
                 )}
               </div>
             </article>
           ))}
-          {owner && blocking ? (
+          {boss && blocking ? (
             <form onSubmit={saveSlot} className="flex flex-wrap items-end gap-1.5 border-t border-line-soft py-3">
-              <span className="w-full text-xs font-semibold text-ink">Reserve my time ({SESSION.user!.name}) · only managers see it</span>
+              <span className="w-full text-xs font-semibold text-ink">Reserve my time ({SESSION.user!.name}) · the owner and managers see it</span>
               <span className="w-10 text-[11px] text-ink-mute">From</span>
               <input
                 type="date"
@@ -646,7 +648,7 @@ export default function Calendar({ go }: { go: (r: Route) => void }) {
           )}
           </div>
 
-          {owner && !blocking ? (
+          {boss && !blocking ? (
             <button
               type="button"
               onClick={() => setBlocking({ id: `s${Date.now().toString(36)}`, date: selected, endDate: selected, from: '15:00', to: '17:00', note: '' })}

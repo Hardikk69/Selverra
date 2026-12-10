@@ -4,7 +4,7 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import { DOC, OUTCOMES, busyAt, purchasesOf, save, type Op } from '../data/db'
 import { SESSION } from '../data/auth'
 import { LEADS, SALESPEOPLE, dayIso, managers, taskWhen, waLink } from '../data/store'
-import { COLLECTIONS, SOURCES, STAGES, type Lead, type Stage, type Task, type TaskType } from '../data/types'
+import { COLLECTIONS, SOURCES, STAGES, type Decision, type Lead, type Stage, type Task, type TaskType } from '../data/types'
 import { Modal } from './LeadIO'
 import { Segmented } from './ui'
 
@@ -14,7 +14,7 @@ const PRIMARY = 'min-h-10 cursor-pointer rounded-[10px] border-0 bg-rail px-4 te
 const PLAIN = 'min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-sm font-semibold text-ink-soft'
 
 /** Stages that ask for a detail before the move is saved. */
-export const NEEDS_DETAIL: Stage[] = ['Purchased', 'Visit scheduled', 'Future contact']
+export const NEEDS_DETAIL: Stage[] = ['Purchased', 'Visit scheduled']
 /** Stages that are a call or a message: the move asks what came of it (optional). */
 export const ASKS_OUTCOME: Stage[] = ['Messaged', 'Call 1', 'Call 2', 'Call 3', 'Call 4']
 
@@ -23,6 +23,52 @@ export function moveLead(l: Lead, to: Stage): string | null {
   if (l.stage === to) return null
   if (NEEDS_DETAIL.includes(to) || ASKS_OUTCOME.includes(to)) return 'detail'
   return save([{ t: 'lead', id: l.id, name: l.name, patch: { stage: to } }])
+}
+
+/**
+ * Mark leads Not interested or Future contact, or take the mark off (`to` = ''). The stage stays;
+ * Future contact asks for the day and books a task for it.
+ */
+export function DecisionDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to: Decision | ''; onClose: () => void; onDone: (msg: string) => void }) {
+  const [followDate, setFollowDate] = useState(dayIso(7))
+  const [note, setNote] = useState('')
+  const [err, setErr] = useState('')
+  const who = leads.length === 1 ? leads[0].name : `${leads.length} leads`
+  const submit = (e: FormEvent) => {
+    e.preventDefault()
+    const patch: Extract<Op, { t: 'lead' }>['patch'] = { flag: to, ...(to === 'Future contact' ? { followDate } : {}), ...(note.trim() ? { outcome: note.trim() } : {}) }
+    const error = save(leads.map((l): Op => ({ t: 'lead', id: l.id, name: l.name, patch })))
+    if (error) return setErr(error)
+    onDone(to ? `${who} marked ${to}.` : `${who} back in the active list.`)
+  }
+  return (
+    <Modal title={to ? `${who}: ${to}` : `${who}: remove decision`} onClose={onClose}>
+      <form onSubmit={submit} className="flex flex-col gap-4">
+        <p className="m-0 text-[13px] text-ink-soft">
+          {to
+            ? `The stage and progress stay as they are. The lead leaves the active lists; find it with the Decision filter.${to === 'Not interested' ? ' Open tasks are closed.' : ''}`
+            : 'The lead goes back to the active lists at the stage it is at.'}
+        </p>
+        {to === 'Future contact' ? (
+          <label className={LABEL}>
+            Contact them again on
+            <input type="date" className={INPUT} required min={dayIso()} value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
+            <span className="font-normal">Adds a task for that day.</span>
+          </label>
+        ) : null}
+        <label className={LABEL}>
+          Reason (optional)
+          <textarea rows={2} className={`${INPUT} py-2`} value={note} onChange={(e) => setNote(e.target.value)} placeholder={to === 'Not interested' ? 'Bought elsewhere, budget too low…' : 'Wedding is next year, call after Diwali…'} />
+        </label>
+        {err ? (
+          <p role="alert" className="m-0 text-sm text-bad">
+            {err}
+          </p>
+        ) : null}
+        <Buttons label={to ? `Mark ${to}` : 'Remove decision'} onClose={onClose} />
+      </form>
+    </Modal>
+  )
 }
 
 function Buttons({ busy, label, onClose }: { busy?: boolean; label: string; onClose: () => void }) {
@@ -63,7 +109,6 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
   const [pRefBy, setPRefBy] = useState<string>(() => (alreadyPurchased ? '' : lead?.refBy ?? ''))
   const last = prior.at(-1)
   const [visitAt, setVisitAt] = useState(`${dayIso(1)}T11:00`)
-  const [followDate, setFollowDate] = useState(dayIso(7))
   const [outcome, setOutcome] = useState('')
   const options = one ? STAGES : STAGES.filter((s) => s !== 'Purchased' && s !== 'Visit scheduled')
 
@@ -83,7 +128,6 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
       }
     }
     if (stage === 'Visit scheduled') patch.visitAt = visitAt
-    if (stage === 'Future contact') patch.followDate = followDate
     if (ASKS_OUTCOME.includes(stage) && outcome.trim()) patch.outcome = outcome.trim()
     const error = save(
       leads
@@ -182,12 +226,6 @@ export function StageDialog({ leads, to, onClose, onDone }: { leads: Lead[]; to?
             <input type="datetime-local" className={INPUT} required value={visitAt} onChange={(e) => setVisitAt(e.target.value)} />
             <BusyNote at={visitAt} />
             <span className="font-normal">Adds a visit task, and a call to confirm 2 hours before.</span>
-          </label>
-        ) : null}
-        {stage === 'Future contact' ? (
-          <label className={LABEL}>
-            Contact them again on
-            <input type="date" className={INPUT} required min={dayIso()} value={followDate} onChange={(e) => setFollowDate(e.target.value)} />
           </label>
         ) : null}
         {ASKS_OUTCOME.includes(stage) ? (
@@ -505,12 +543,12 @@ function RepList({ label, aside, reps, load, on, onPick, multi, unassign }: {
 
 type Outcome = (typeof OUTCOMES)[number]
 
-/** Under a visit time: says when the owner has blocked that time, so the visit can move. */
+/** Under a visit time: says when the owner or a manager has blocked that time, so the visit can move. */
 export function BusyNote({ at }: { at: string }) {
   const b = busyAt(at)
   return b ? (
     <span role="alert" className="font-normal text-[#9A2A1C]">
-      The owner is busy {b.from}–{b.to}{b.note ? ` (${b.note})` : ''}. Pick another time if the owner should meet them.
+      {b.by || 'The owner'} is busy {b.from}–{b.to}{b.note ? ` (${b.note})` : ''}. Pick another time if they should meet them.
     </span>
   ) : null
 }
@@ -524,8 +562,8 @@ const OUTCOME_NOTE: Record<Outcome, string> = {
   Talked: 'Moves to the next call stage.',
   Messaged: 'A new lead moves to Messaged, with a call task for tomorrow.',
   'Visit booked': 'Adds the visit, and a call to confirm 2 hours before.',
-  'Call later': 'Moves to Future contact, with a call task on the day you pick.',
-  'Not interested': 'Moves to Not interested and closes the open tasks.',
+  'Call later': 'Marks Future contact, with a task on the day you pick. The stage stays.',
+  'Not interested': 'Marks Not interested and closes the open tasks. The stage stays.',
   'No reply': 'Saved as the call result: they did not pick up or answer. The stage stays as it is.',
   Other: 'Keeps the stage. Write what happened; it goes in the lead history.',
 }

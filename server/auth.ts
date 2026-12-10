@@ -12,6 +12,8 @@
 //   PATCH  /api/users/:id                        owner, or a manager for a salesperson under them or under no manager
 //   DELETE /api/users/:id                        same as PATCH
 
+import { EMAIL_ERROR, PHONE_ERROR, validEmail, validPhone } from './valid.ts'
+
 export type Role = 'owner' | 'manager' | 'sales' | 'bdm'
 
 /** The few key-value calls used; server/supabase.ts implements them on the public.kv table. */
@@ -21,7 +23,7 @@ export type Store = {
   delete(key: string): Promise<void>
 }
 
-export type AuthEnv = { store: Store; ADMIN_EMAIL?: string; ADMIN_PASSWORD?: string; ADMIN_NAME?: string }
+export type AuthEnv = { store: Store; ADMIN_EMAIL?: string; ADMIN_PASSWORD?: string; ADMIN_NAME?: string; PASSWORD_KEY?: string }
 
 type Account = {
   id: string
@@ -41,6 +43,8 @@ type Account = {
   mustChange: boolean
   salt: string
   hash: string
+  /** The password, AES-GCM sealed with PASSWORD_KEY, so the owner and managers can look it up. Missing on passwords set before. */
+  enc?: string
   /** Bumped on a password change or reset: older sessions stop working. */
   ver: number
   createdAt: string
@@ -48,7 +52,7 @@ type Account = {
 }
 
 /** What the browser gets: never the salt or hash. */
-export type PublicUser = Omit<Account, 'salt' | 'hash' | 'ver' | 'role'> & {
+export type PublicUser = Omit<Account, 'salt' | 'hash' | 'enc' | 'ver' | 'role'> & {
   role: Role
   /** Managers: their salespeople's names, which scope what they see (server/crm.ts, 'Their team'). */
   team?: string[]
@@ -82,7 +86,22 @@ function same(a: string, b: string) {
   return diff === 0
 }
 
-const strip = ({ salt: _s, hash: _h, ver: _v, ...u }: Account): PublicUser => u
+/** AES-GCM key from the PASSWORD_KEY secret (any string: it is hashed to 256 bits). */
+const aesKey = async (secret: string) =>
+  crypto.subtle.importKey('raw', await crypto.subtle.digest('SHA-256', new TextEncoder().encode(secret)), 'AES-GCM', false, ['encrypt', 'decrypt'])
+const unhex = (s: string) => new Uint8Array((s.match(/../g) ?? []).map((x) => parseInt(x, 16)))
+/** "iv:ciphertext" in hex, or undefined with no PASSWORD_KEY set. */
+export async function seal(secret: string | undefined, password: string) {
+  if (!secret) return undefined
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  return `${hex(iv)}:${hex(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(secret), new TextEncoder().encode(password)))}`
+}
+export async function unseal(secret: string, enc: string) {
+  const [iv, ct] = enc.split(':')
+  return new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unhex(iv) }, await aesKey(secret), unhex(ct)))
+}
+
+const strip = ({ salt: _s, hash: _h, enc: _e, ver: _v, ...u }: Account): PublicUser => u
 /** The signed-in view of an account: a manager also carries the names of the salespeople under them. */
 const withTeam = (a: Account, all: Account[]): PublicUser =>
   a.role === 'manager' ? { ...strip(a), team: all.filter((x) => x.role === 'sales' && reportsTo(x, a.id)).map((x) => x.name) } : strip(a)
@@ -136,7 +155,6 @@ async function startSession(req: Request, env: AuthEnv, uid: string, ver: number
   return json(200, { user }, { 'Set-Cookie': setCookie(req, token, SESSION_DAYS * 86400) })
 }
 
-const validEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)
 
 async function body(req: Request): Promise<Record<string, unknown>> {
   try {
@@ -207,6 +225,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
       return json(401, { error: 'Your current password is wrong.' })
     a.salt = randomHex(16)
     a.hash = await hashPassword(next, a.salt)
+    a.enc = await seal(env.PASSWORD_KEY, next)
     a.mustChange = false
     a.ver++
     await saveAccounts(store, accounts)
@@ -241,7 +260,8 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
     const password = typeof b.password === 'string' ? b.password : ''
     const role = b.role === 'manager' || b.role === 'sales' || b.role === 'bdm' || (isOwner && b.role === 'owner') ? (b.role as Account['role']) : null
     if (!name) return json(400, { error: 'Enter a name.' })
-    if (!validEmail(email)) return json(400, { error: 'Enter a valid email address.' })
+    if (!validEmail(email)) return json(400, { error: EMAIL_ERROR })
+    if (str(b.phone) && !validPhone(str(b.phone))) return json(400, { error: PHONE_ERROR })
     if (!role) return json(400, { error: 'Pick Owner, Manager, Salesperson or BDM.' })
     if (!isOwner && role !== 'sales') return json(403, { error: 'Managers can add salespeople only.' })
     if (password.length < 8) return json(400, { error: 'Password needs at least 8 characters.' })
@@ -261,12 +281,27 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
       mustChange: b.mustChange !== false,
       salt,
       hash: await hashPassword(password, salt),
+      enc: await seal(env.PASSWORD_KEY, password),
       ver: 1,
       createdAt: new Date().toISOString(),
       lastLogin: null,
     }
     await saveAccounts(store, [...accounts, a])
     return json(201, { user: strip(a) })
+  }
+
+  // View a password: the owner any account's; a manager their own and their salespeople's.
+  const pwOf = pathname.match(/^\/api\/users\/([0-9a-f]+)\/password$/)?.[1]
+  if (pwOf && req.method === 'GET') {
+    const t = accounts.find((x) => x.id === pwOf)
+    if (!t || !(runs(t) || t.id === me.id)) return json(404, { error: 'No such account.' })
+    if (!env.PASSWORD_KEY) return json(503, { error: 'Viewing passwords is not set up: PASSWORD_KEY is missing on the server.' })
+    if (!t.enc) return json(404, { error: 'This password was set before passwords could be viewed. Reset it to see it.' })
+    try {
+      return json(200, { password: await unseal(env.PASSWORD_KEY, t.enc) })
+    } catch {
+      return json(500, { error: 'This password cannot be read: PASSWORD_KEY changed since it was set. Reset it.' })
+    }
   }
 
   const id = pathname.match(/^\/api\/users\/([0-9a-f]+)$/)?.[1]
@@ -280,7 +315,10 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
       if (!str(b.name)) return json(400, { error: 'Enter a name.' })
       a.name = str(b.name)
     }
-    if ('phone' in b) a.phone = str(b.phone)
+    if ('phone' in b) {
+      if (str(b.phone) && !validPhone(str(b.phone))) return json(400, { error: PHONE_ERROR })
+      a.phone = str(b.phone)
+    }
     if (isOwner && (b.role === 'owner' || b.role === 'manager' || b.role === 'sales' || b.role === 'bdm')) a.role = b.role
     if (isOwner && 'managerId' in b) a.managerId = managerOf(b.managerId)
     if (isOwner && ('alsoManagers' in b || 'managerId' in b)) a.alsoManagers = a.managerId ? others(b.alsoManagers ?? a.alsoManagers, a.managerId) : []
@@ -294,6 +332,7 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
       if (b.password.length < 8) return json(400, { error: 'Password needs at least 8 characters.' })
       a.salt = randomHex(16)
       a.hash = await hashPassword(b.password, a.salt)
+      a.enc = await seal(env.PASSWORD_KEY, b.password)
       a.ver++
     }
     await saveAccounts(store, accounts)

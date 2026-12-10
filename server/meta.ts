@@ -243,9 +243,21 @@ async function fetchSocial(p: Row, warnings: string[], adStories: string[], adMe
     }),
     ig &&
       safe('Instagram DMs', async () => {
-        for (const c of await all(`${p.id}/conversations`, t, { platform: 'instagram', fields: 'updated_time,participants', limit: '10' })) {
+        // Meta serves only the 20 newest messages of an Instagram chat, newest first.
+        const fields = 'updated_time,participants,messages.limit(20){message,from,created_time,attachments.limit(1)}'
+        for (const c of await all(`${p.id}/conversations`, t, { platform: 'instagram', fields, limit: '10' })) {
           const who = (c.participants?.data as Row[] | undefined)?.find((x) => x.username !== ig.username)
-          if (who) add({ id: c.id, name: who.username ? `@${who.username}` : 'Instagram user', source: 'Instagram DM', created_time: c.updated_time, link: '', thread: [] })
+          if (!who) continue
+          const ms = ((c.messages?.data ?? []) as Row[]).reverse()
+          add({
+            id: c.id,
+            name: who.username ? `@${who.username}` : 'Instagram user',
+            psid: who.id,
+            source: 'Instagram DM',
+            created_time: ms.length ? undefined : c.updated_time,
+            link: '',
+            thread: ms.map((m) => ({ me: m.from?.username === ig.username, text: says(m.message, !!m.attachments), at: m.created_time })),
+          })
         }
       }),
     safe('Facebook comments', async () => {

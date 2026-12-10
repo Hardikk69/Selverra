@@ -17,6 +17,9 @@ export const TODAY = new Date().toLocaleDateString('en-IN', {
 })
 
 export const LEADS: Lead[] = []
+/** What a lead's Meta form said beyond name, phone and email, by lead id (src/data/meta.ts formInfo). */
+export type FormInfo = Partial<Record<'city' | 'address' | 'occasion' | 'budget' | 'birthday' | 'anniversary' | 'interest', string>>
+export const FORM_INFO = new Map<string, FormInfo>()
 export const CAMPAIGNS: Campaign[] = []
 /** Each campaign's Meta numbers per day, last 90 days (server/meta.ts), for date ranges on the Campaigns page. */
 export const DAILY: { campaignId: string; day: string; spend: number; impressions: number; clicks: number; leads: number }[] = []
@@ -184,6 +187,8 @@ export type LeadFilters = {
   category: string
   /** Event id, or 'All'. */
   event: string
+  /** 'Active' (no decision, the default), 'Not interested', 'Future contact' or 'All'. */
+  decision?: string
 }
 export const NO_FILTERS: LeadFilters = {
   date: 'All time',
@@ -200,6 +205,7 @@ export const NO_FILTERS: LeadFilters = {
   ai: '',
   category: 'All',
   event: 'All',
+  decision: 'Active',
 }
 const DATE_SCOPE: Record<string, Lead['when'][]> = {
   Today: ['today'],
@@ -231,7 +237,8 @@ export function matchesFilters(l: Lead, f: LeadFilters) {
     (f.status === 'All' || l.status === f.status) &&
     (f.rep === 'All' || l.rep === f.rep) &&
     (!f.manager || f.manager === 'All' || l.rep === f.manager || reportsTo(l.rep, f.manager)) &&
-    (f.collection === 'All' || l.collection === f.collection) &&
+    (f.collection === 'All' || l.collection === f.collection || !!l.collections?.includes(f.collection)) &&
+    (f.decision === 'All' || (f.decision && f.decision !== 'Active' ? l.flag === f.decision : !l.flag)) &&
     (!f.category || f.category === 'All' || (l.category || 'Regular') === f.category) &&
     (!f.event || f.event === 'All' || l.event === f.event) &&
     (!f.ai || f.ai.split(',').includes(scoreOf(l)?.label ?? ''))

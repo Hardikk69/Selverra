@@ -7,8 +7,8 @@ import type { Lead } from '../data/types'
 import { waLink } from '../data/store'
 import type { CopilotResult } from '../../server/copilot'
 
-const OCCASIONS = ['—', 'Bridal', 'Engagement', 'Anniversary', 'Festive', 'Gifting', 'Daily wear']
-const BUDGETS = ['—', 'Under ₹50K', '₹50K – ₹1.5L', '₹1.5L – ₹3L', '₹3L – ₹6L', '₹6L+']
+const OCCASIONS = ['—', 'Bridal', 'Engagement', 'Anniversary', 'Festive', 'Gifting', 'Daily wear', 'Others']
+const BUDGETS = ['—', 'Under ₹50K', '₹50K – ₹1.5L', '₹1.5L – ₹3L', '₹3L – ₹6L', '₹6L+', 'Custom']
 
 
 export function CopilotCard({
@@ -156,22 +156,64 @@ export function WishlistCard({ lead }: { lead: Lead }) {
     <Card className="flex flex-col gap-3">
       <CardHead title="Occasion & budget" />
       <div className="grid gap-3 sm:grid-cols-2">
-        <Select
+        <PickOrType
           label="Occasion"
-          wide
-          value={profile.occasion || '—'}
+          value={profile.occasion ?? ''}
           options={OCCASIONS}
-          onChange={(v) => updateProfile(lead.id, lead.name, { occasion: v === '—' ? '' : v }, lead.rep)}
+          other="Others"
+          placeholder="Which occasion?"
+          onSave={(v) => updateProfile(lead.id, lead.name, { occasion: v }, lead.rep)}
         />
-        <Select
+        <PickOrType
           label="Budget range"
-          wide
-          value={profile.budget || '—'}
+          value={profile.budget ?? ''}
           options={BUDGETS}
-          onChange={(v) => updateProfile(lead.id, lead.name, { budget: v === '—' ? '' : v }, lead.rep)}
+          other="Custom"
+          placeholder="e.g. ₹2.5L"
+          onSave={(v) => updateProfile(lead.id, lead.name, { budget: v }, lead.rep)}
         />
       </div>
     </Card>
+  )
+}
+
+/** A preset list whose last choice (`other`) opens a text box; a typed value is saved as-is. */
+function PickOrType({ label, value, options, other, placeholder, onSave }: {
+  label: string
+  value: string
+  options: string[]
+  other: string
+  placeholder: string
+  onSave: (v: string) => void
+}) {
+  const typed = !!value && !options.includes(value)
+  const [open, setOpen] = useState(typed || value === other)
+  const [text, setText] = useState(typed ? value : '')
+  return (
+    <div className="flex flex-col gap-2">
+      <Select
+        label={label}
+        wide
+        value={open ? other : value || '—'}
+        options={options}
+        onChange={(v) => {
+          setOpen(v === other)
+          if (v !== other) onSave(v === '—' ? '' : v)
+        }}
+      />
+      {open ? (
+        <input
+          aria-label={`${label}, typed`}
+          autoFocus={!text}
+          value={text}
+          placeholder={placeholder}
+          maxLength={60}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={() => text.trim() && text.trim() !== value && onSave(text.trim())}
+          className="min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
+        />
+      ) : null}
+    </div>
   )
 }
 

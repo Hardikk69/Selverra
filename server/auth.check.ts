@@ -8,6 +8,7 @@ const kv = new Map<string, string>()
 const env: AuthEnv = {
   ADMIN_EMAIL: 'owner@x.in',
   ADMIN_PASSWORD: 'owner-pass',
+  PASSWORD_KEY: 'test-key',
   store: {
     get: async (k) => (kv.has(k) ? JSON.parse(kv.get(k)!) : null),
     put: async (k, v) => void kv.set(k, v),
@@ -52,7 +53,8 @@ assert.equal((await call(m, 'DELETE', `/api/users/${sam.id}`)).status, 403)
 
 // A salesperson under no manager (such as one the owner added earlier) is editable by any manager, and stays unassigned.
 const zed = (await call(owner, 'GET', '/api/users')).body.users.find((u: { name: string }) => u.name === 'Zed')
-const z = await call(m, 'PATCH', `/api/users/${zed.id}`, { name: 'Zed Shah', phone: '+91 1' })
+assert.equal((await call(m, 'PATCH', `/api/users/${zed.id}`, { phone: '+91 1' })).status, 400)
+const z = await call(m, 'PATCH', `/api/users/${zed.id}`, { name: 'Zed Shah', phone: '+91 98250 12345' })
 assert.deepEqual([z.status, z.body.user.name, z.body.user.managerId], [200, 'Zed Shah', undefined])
 
 // A manager's campaign edit keeps what the owner granted beyond the manager's own.
@@ -75,8 +77,18 @@ assert.deepEqual(jay.alsoManagers, [other.id])
 const o = await login('omar@x.in', 'password1')
 assert.ok((await call(o, 'GET', '/api/auth/me')).body.user.team.includes('Jay'))
 assert.ok((await call(m, 'GET', '/api/auth/me')).body.user.team.includes('Jay'))
-assert.equal((await call(o, 'PATCH', `/api/users/${jay.id}`, { phone: '1' })).status, 200)
+assert.equal((await call(o, 'PATCH', `/api/users/${jay.id}`, { phone: '9825012345' })).status, 200)
 // Taking the main manager away clears the others too.
 assert.equal((await call(owner, 'PATCH', `/api/users/${jay.id}`, { managerId: '' })).body.user.alsoManagers, undefined)
+
+// Passwords can be looked up: the owner any, a manager their own and their salespeople's, nobody else's.
+assert.equal((await call(owner, 'GET', `/api/users/${jay.id}/password`)).body.password, 'password1')
+assert.equal((await call(m, 'GET', `/api/users/${mgr.id}/password`)).body.password, 'password1')
+assert.equal((await call(m, 'GET', `/api/users/${sam.id}/password`)).status, 404)
+assert.equal((await call(m, 'GET', `/api/users/${other.id}/password`)).status, 404)
+assert.equal((await call(s, 'GET', `/api/users/${sam.id}/password`)).status, 403)
+await call(owner, 'PATCH', `/api/users/${jay.id}`, { password: 'newpass99' })
+assert.equal((await call(owner, 'GET', `/api/users/${jay.id}/password`)).body.password, 'newpass99')
+assert.equal((await call(owner, 'GET', '/api/users')).body.users.find((u: { id: string }) => u.id === jay.id).enc, undefined)
 
 console.log('auth.check: all passed')

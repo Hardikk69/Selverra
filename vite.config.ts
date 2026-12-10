@@ -22,7 +22,7 @@ const fail = (res: { statusCode: number; setHeader(k: string, v: string): unknow
 
 export default defineConfig(async ({ mode }) => {
   // META_* and OPENAI_* vars stay on the server: only VITE_* vars are ever sent to the browser.
-  const env = loadEnv(mode, '.', ['META_', 'OPENAI_', 'ADMIN_', 'SUPABASE_'])
+  const env = loadEnv(mode, '.', ['META_', 'OPENAI_', 'ADMIN_', 'SUPABASE_', 'PASSWORD_'])
   // The same Supabase tables as the Worker: dev and production share accounts, CRM data, the Meta pull and scores.
   // ponytail: one store for the whole dev server, so two saves in the same instant can still drop one's edits;
   // the Worker makes one per request.
@@ -99,6 +99,7 @@ export default defineConfig(async ({ mode }) => {
     ADMIN_EMAIL: env.ADMIN_EMAIL,
     ADMIN_PASSWORD: env.ADMIN_PASSWORD,
     ADMIN_NAME: env.ADMIN_NAME,
+    PASSWORD_KEY: env.PASSWORD_KEY,
     store,
   }
 

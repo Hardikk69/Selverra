@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { ChevronDown, ShieldCheck, TriangleAlert } from 'lucide-react'
 import type { Score } from '../data/score'
 import { dayIso, type Period } from '../data/store'
@@ -379,7 +379,28 @@ export function PageHead({
 
 export type { Period }
 
-/** Today / This week / This month / All time / Custom chip group, shared by the dashboards and reports. Custom shows a start and end date. */
+/** Close an open popover on a click outside `ref` or on Escape. */
+export function useDismiss(ref: RefObject<HTMLElement | null>, open: boolean, close: () => void, also?: RefObject<HTMLElement | null>) {
+  useEffect(() => {
+    if (!open) return
+    // `also`: a part rendered elsewhere (a portal) that counts as inside.
+    const down = (e: MouseEvent) =>
+      ref.current && !ref.current.contains(e.target as Node) && !also?.current?.contains(e.target as Node) && close()
+    const key = (e: KeyboardEvent) => e.key === 'Escape' && close()
+    document.addEventListener('mousedown', down)
+    document.addEventListener('keydown', key)
+    return () => {
+      document.removeEventListener('mousedown', down)
+      document.removeEventListener('keydown', key)
+    }
+  }, [open, close, ref, also])
+}
+
+/**
+ * Today / This week / This month / All time / Custom chip group, shared by the dashboards and reports.
+ * Sits at the right edge of the page head; Custom opens a small pop-up with the start and end date,
+ * so the chips never move.
+ */
 export function PeriodChips({
   value,
   onChange,
@@ -389,13 +410,23 @@ export function PeriodChips({
 }) {
   const custom = value.includes('~')
   const [from, to] = custom ? value.split('~') : ['', '']
+  const [open, setOpen] = useState(false)
+  const [draft, setDraft] = useState({ from: '', to: '' })
+  const box = useRef<HTMLDivElement>(null)
+  const close = useCallback(() => setOpen(false), [])
+  useDismiss(box, open, close)
   const chip = (on: boolean) =>
-    `min-h-10 cursor-pointer rounded-[9px] border-0 px-4 text-[13px] ${
+    `min-h-10 cursor-pointer whitespace-nowrap rounded-[9px] border-0 px-4 text-[13px] ${
       on ? 'bg-surface font-semibold text-ink shadow-[0_1px_2px_rgba(0,0,0,0.08)]' : 'bg-transparent font-medium text-ink-soft'
     }`
-  const day = 'min-h-8 rounded-[8px] border border-[#DCD5D1] bg-surface px-2 text-[13px] text-ink'
+  const day = 'min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink'
+  const short = (d: string) => (d ? new Date(d + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '…')
+  const openCustom = () => {
+    setDraft(custom ? { from, to } : { from: dayIso(-6), to: dayIso() })
+    setOpen(true)
+  }
   return (
-    <div className="flex flex-wrap items-center gap-2">
+    <div ref={box} className="relative ml-auto">
       <div role="group" aria-label="Time period" className="flex gap-1 rounded-xl bg-chip p-1">
         {(
           [
@@ -409,16 +440,42 @@ export function PeriodChips({
             {label}
           </button>
         ))}
-        <button type="button" aria-pressed={custom} onClick={() => custom || onChange(`${dayIso(-6)}~${dayIso()}`)} className={chip(custom)}>
-          Custom
+        <button type="button" aria-pressed={custom} aria-expanded={open} aria-haspopup="dialog" onClick={openCustom} className={chip(custom)}>
+          {custom ? `${short(from)} – ${short(to)}` : 'Custom'}
         </button>
       </div>
-      {/* Always laid out (hidden until Custom), so picking Custom does not shift the page. */}
-      <span className={`flex items-center gap-1.5 text-xs text-ink-mute ${custom ? '' : 'invisible'}`} aria-hidden={!custom}>
-        <input type="date" aria-label="Start date" tabIndex={custom ? 0 : -1} value={from} max={to || undefined} onChange={(e) => onChange(`${e.target.value}~${to}`)} className={day} />
-        to
-        <input type="date" aria-label="End date" tabIndex={custom ? 0 : -1} value={to} min={from || undefined} onChange={(e) => onChange(`${from}~${e.target.value}`)} className={day} />
-      </span>
+      {open ? (
+        <form
+          role="dialog"
+          aria-label="Custom date range"
+          onSubmit={(e) => {
+            e.preventDefault()
+            if (draft.from && draft.to && draft.from > draft.to) return
+            onChange(`${draft.from}~${draft.to}`)
+            setOpen(false)
+          }}
+          className="absolute top-full right-0 z-30 mt-2 flex w-[280px] flex-col gap-3 rounded-xl border border-line bg-surface p-4 shadow-xl"
+        >
+          <span className="text-[13px] font-semibold text-ink">Custom range</span>
+          <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
+            From
+            <input type="date" required autoFocus value={draft.from} max={draft.to || undefined} onChange={(e) => setDraft({ ...draft, from: e.target.value })} className={day} />
+          </label>
+          <label className="flex flex-col gap-1 text-xs font-medium text-ink-mute">
+            To
+            <input type="date" required value={draft.to} min={draft.from || undefined} onChange={(e) => setDraft({ ...draft, to: e.target.value })} className={day} />
+          </label>
+          {draft.from && draft.to && draft.from > draft.to ? <p role="alert" className="m-0 text-xs text-bad">The start date must be on or before the end date.</p> : null}
+          <div className="flex justify-end gap-2">
+            <button type="button" onClick={close} className="min-h-9 cursor-pointer rounded-lg border border-[#DCD5D1] bg-surface px-3 text-[13px] font-semibold text-ink-soft">
+              Cancel
+            </button>
+            <button type="submit" className="min-h-9 cursor-pointer rounded-lg border-0 bg-rail px-3.5 text-[13px] font-semibold text-white">
+              Apply
+            </button>
+          </div>
+        </form>
+      ) : null}
     </div>
   )
 }

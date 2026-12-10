@@ -13,6 +13,8 @@ export type Ev = {
   venue: string
   notes: string
   sharedWith: string[]
+  /** Who works the event on the day. Older events have none. */
+  staff?: string[]
   came: string[]
   walkIns: number
   expenses: Expense[]

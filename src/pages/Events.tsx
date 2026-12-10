@@ -5,11 +5,11 @@ import { useState, type FormEvent, type ReactNode } from 'react'
 import type { Route } from '../components/Shell'
 import { IconBack, IconPlus } from '../components/icons'
 import { guess, Modal } from '../components/LeadIO'
-import { Card, CardHead, PageHead, Pill, Stat, Toast } from '../components/ui'
-import { can, DOC, previewSeesEvent, save, useCrm, type Op } from '../data/db'
+import { Avatar, Card, CardHead, PageHead, Pill, Stat, Toast } from '../components/ui'
+import { can, DOC, previewSeesEvent, save, useCrm, type Op, fieldError } from '../data/db'
 import { SESSION } from '../data/auth'
-import { LEADS, MEMBERS, OPEN_EVENT, OPEN_LEAD, leadBase, phoneKey } from '../data/store'
-import { STAGE_COLOR, type Lead } from '../data/types'
+import { LEADS, MEMBERS, OPEN_EVENT, OPEN_LEAD, SALESPEOPLE, dayIso, leadBase, phoneKey } from '../data/store'
+import { STAGE_COLOR, avatar, type Lead } from '../data/types'
 import { boughtForEvent, eventTotals, isRef, type Ev, type Expense } from '../data/events'
 
 export { eventTotals, type Ev } from '../data/events'
@@ -53,10 +53,13 @@ export function EventsList({ go }: { go: (r: Route) => void }) {
   const all = events.map((ev) => ({ ev, t: eventTotals(ev) }))
   const spent = all.reduce((n, x) => n + x.t.spent, 0)
   const business = all.reduce((n, x) => n + x.t.business, 0)
+  // Costs and business are for those who run events; managers see guests and staff only.
+  const money = can('events.edit') === true
+  const cols = money ? ['Event', 'Date', 'Host', 'Created by', 'Guests', 'Came', 'Spent', 'Business', 'Return'] : ['Event', 'Date', 'Venue', 'Staff on duty', 'Guests', 'Came']
 
   return (
     <>
-      <PageHead title="Events" sub="What each event cost and what business it brought, guests and references together">
+      <PageHead title="Events" sub={money ? 'What each event cost and what business it brought, guests and references together' : 'Events shared with you: guests, who came and who is on duty'}>
         {can('events.edit') ? (
           <button type="button" className={btn} onClick={() => setAdding(true)}>
             <IconPlus />
@@ -67,17 +70,27 @@ export function EventsList({ go }: { go: (r: Route) => void }) {
 
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Events" value={events.length} />
-        <Stat label="Spent on events" value={inr(spent)} />
-        <Stat label="Business from events" value={inr(business)} noteTone="good" />
-        <Stat label="Return" value={times(spent ? business / spent : 0)} note="Business ÷ spent" />
+        {money ? (
+          <>
+            <Stat label="Spent on events" value={inr(spent)} />
+            <Stat label="Business from events" value={inr(business)} noteTone="good" />
+            <Stat label="Return" value={times(spent ? business / spent : 0)} note="Business ÷ spent" />
+          </>
+        ) : (
+          <>
+            <Stat label="Upcoming" value={events.filter((ev) => ev.date >= dayIso()).length} />
+            <Stat label="Guests" value={all.reduce((n, x) => n + x.t.guests.length, 0)} />
+            <Stat label="Came on the day" value={all.reduce((n, x) => n + x.t.came, 0)} />
+          </>
+        )}
       </div>
 
       <Card className="overflow-x-auto p-0">
         {events.length ? (
-          <table className="w-full min-w-[820px] border-collapse text-[13px]">
+          <table className={`w-full border-collapse text-[13px] ${money ? 'min-w-[820px]' : 'min-w-[640px]'}`}>
             <thead>
               <tr className="bg-[#FAF8F7] text-left text-ink-mute">
-                {['Event', 'Date', 'Host', 'Created by', 'Guests', 'Came', 'Spent', 'Business', 'Return'].map((h, i) => (
+                {cols.map((h, i) => (
                   <th key={h} scope="col" className={`py-2.5 font-medium ${i > 3 ? 'px-3 text-right' : i ? 'px-3' : 'px-5'}`}>
                     {h}
                   </th>
@@ -97,13 +110,17 @@ export function EventsList({ go }: { go: (r: Route) => void }) {
                     </a>
                   </td>
                   <td className="px-3 py-3">{new Date(ev.date + 'T00:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}</td>
-                  <td className="px-3 py-3">{ev.host || '—'}</td>
-                  <td className="px-3 py-3">{ev.by || '—'}</td>
+                  <td className="px-3 py-3">{(money ? ev.host : ev.venue) || '—'}</td>
+                  <td className="px-3 py-3">{(money ? ev.by : ev.staff?.join(', ')) || '—'}</td>
                   <td className="px-3 py-3 text-right">{t.guests.length}</td>
                   <td className="px-3 py-3 text-right">{t.came}</td>
-                  <td className="px-3 py-3 text-right">{inr(t.spent)}</td>
-                  <td className="px-3 py-3 text-right font-semibold text-good">{inr(t.business)}</td>
-                  <td className="px-3 py-3 text-right font-semibold">{times(t.ret)}</td>
+                  {money ? (
+                    <>
+                      <td className="px-3 py-3 text-right">{inr(t.spent)}</td>
+                      <td className="px-3 py-3 text-right font-semibold text-good">{inr(t.business)}</td>
+                      <td className="px-3 py-3 text-right font-semibold">{times(t.ret)}</td>
+                    </>
+                  ) : null}
                 </tr>
               ))}
             </tbody>
@@ -215,6 +232,7 @@ export function EventDetail({ go }: { go: (r: Route) => void }) {
     go('lead')
   }
   const managers = MEMBERS.filter((m) => m.role === 'Manager' && m.active).map((m) => m.name)
+  const staffPool = [...new Set([...MEMBERS.filter((m) => m.active).map((m) => m.name), ...SALESPEOPLE, ...(ev.staff ?? [])])]
 
   return (
     <>
@@ -256,6 +274,7 @@ export function EventDetail({ go }: { go: (r: Route) => void }) {
       </PageHead>
 
       {/* The one number the owner asked for: what the event cost against what it brought. */}
+      {edit ? (
       <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
         <Stat label="Spent" value={inr(t.spent)} note={`${ev.expenses.filter((x) => x.on).length} items provided`} />
         <Stat label="Business" value={inr(t.business)} note={`${t.sales} bought · ${inr(t.refBusiness)} from references`} noteTone="good" />
@@ -267,6 +286,14 @@ export function EventDetail({ go }: { go: (r: Route) => void }) {
         />
         <Stat label="Came on the day" value={t.came} note={`${ev.came.length} of ${t.guests.length} guests · ${ev.walkIns} walk-ins`} />
       </div>
+      ) : (
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <Stat label="Guests" value={t.guests.length} />
+          <Stat label="Came on the day" value={t.came} note={`${ev.came.length} of ${t.guests.length} guests · ${ev.walkIns} walk-ins`} />
+          <Stat label="References" value={t.refs.length} />
+          <Stat label="Staff on duty" value={(ev.staff ?? []).length} />
+        </div>
+      )}
 
       <div className="grid gap-4 lg:grid-cols-[1fr_380px]">
         <div className="flex min-w-0 flex-col gap-4">
@@ -281,7 +308,7 @@ export function EventDetail({ go }: { go: (r: Route) => void }) {
             onToast={setToast}
           />
           <Card className="flex flex-col gap-2">
-            <CardHead title="References" aside={`${t.refs.length} leads · ${t.refSales} bought · ${inr(t.refBusiness)}`} />
+            <CardHead title="References" aside={edit ? `${t.refs.length} leads · ${t.refSales} bought · ${inr(t.refBusiness)}` : `${t.refs.length} leads`} />
             {t.refs.length ? (
               t.refs.map((l) => (
                 <LeadRow
@@ -302,7 +329,40 @@ export function EventDetail({ go }: { go: (r: Route) => void }) {
         </div>
 
         <div className="flex min-w-0 flex-col gap-4">
-          <Expenses ev={ev} edit={edit} update={update} />
+          {edit ? <Expenses ev={ev} edit={edit} update={update} /> : null}
+          <Card className="flex flex-col gap-2">
+            <CardHead title="Staff on duty" aside={`${(ev.staff ?? []).length} people`} />
+            {edit ? (
+              staffPool.map((m) => (
+                <label key={m} className="flex min-h-9 cursor-pointer items-center gap-2 text-[13px]">
+                  <input
+                    type="checkbox"
+                    checked={(ev.staff ?? []).includes(m)}
+                    onChange={(e) => {
+                      const staff = ev.staff ?? []
+                      update({ staff: e.target.checked ? [...staff, m] : staff.filter((x) => x !== m) }, e.target.checked ? `${m} is on duty.` : `${m} is off duty.`)
+                    }}
+                    className="h-[18px] w-[18px] accent-[var(--color-plum,#7A1F3D)]"
+                  />
+                  {m}
+                </label>
+              ))
+            ) : (ev.staff ?? []).length ? (
+              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                {ev.staff!.map((m) => {
+                  const [ini, bg] = avatar(m)
+                  return (
+                    <li key={m} className="flex items-center gap-2 text-[13px] text-ink">
+                      <Avatar initials={ini} bg={bg} />
+                      {m}
+                    </li>
+                  )
+                })}
+              </ul>
+            ) : (
+              <p className="m-0 text-[13px] text-ink-mute">No one is on duty yet.</p>
+            )}
+          </Card>
           {edit && managers.length ? (
             <Card className="flex flex-col gap-2">
               <CardHead title="Shared with managers" />
@@ -389,7 +449,9 @@ function LeadRow({
       <Pill tone="bg-chip text-ink-soft">
         <span style={{ color: STAGE_COLOR[l.stage] }}>{l.stage}</span>
       </Pill>
-      <span className={`w-24 text-right text-[13px] font-semibold ${amount ? 'text-good' : 'text-ink-mute'}`}>{amount ? inr(amount) : '—'}</span>
+      {can('events.edit') === true ? (
+        <span className={`w-24 text-right text-[13px] font-semibold ${amount ? 'text-good' : 'text-ink-mute'}`}>{amount ? inr(amount) : '—'}</span>
+      ) : null}
       {onRecordSale ? (
         <button
           type="button"
@@ -746,6 +808,7 @@ async function importGuests(ev: Ev, f: File): Promise<string> {
     const name = get('Full name')
     const phone = get('Phone')
     if (!name && !phone) return void blank++
+    if (fieldError('phone', phone) || fieldError('email', get('Email'))) return void blank++
     const had = phone ? byPhone.get(phoneKey(phone)) : undefined
     if (had) {
       if (had.event !== ev.id) ops.push({ t: 'lead', id: had.id, patch: { event: ev.id } })
@@ -775,7 +838,7 @@ async function importGuests(ev: Ev, f: File): Promise<string> {
     const err = save(ops.slice(i, i + 400))
     if (err) return `Stopped part-way, some guests were not added: ${err}`
   }
-  return `Added ${added} guests${linked ? `, linked ${linked} already in the CRM` : ''}${blank ? `. Skipped ${blank} rows without a name or phone` : ''}.`
+  return `Added ${added} guests${linked ? `, linked ${linked} already in the CRM` : ''}${blank ? `. Skipped ${blank} rows without a name, or with an invalid phone or email` : ''}.`
 }
 
 /** What was provided and what it cost. Each item is switched on only when the event had it. */

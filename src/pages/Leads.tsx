@@ -1,4 +1,5 @@
 import { memo, useCallback, useMemo, useReducer, useState } from 'react'
+import { CalendarClock, Clock, Gem, MessageCircle, Phone, Trash2 } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import {
   IconExport,
@@ -10,11 +11,11 @@ import {
   SourceLogo,
 } from '../components/icons'
 import { AssignDialog, moveLead, StageDialog } from '../components/CrmDialogs'
-import { AddLeadDialog, ExportDialog, ImportDialog } from '../components/LeadIO'
+import { AddLeadDialog, ExportDialog, ImportDialog, Modal } from '../components/LeadIO'
 import { AiBadge, Avatar, Card, Collapsible, DayInput, MultiSelect, PageHead, Pill, Select, Toast } from '../components/ui'
-import { can, CATEGORIES, DOC, previewSees, samePerson, save, useCrm } from '../data/db'
+import { can, CATEGORIES, DELETED, DOC, previewSees, samePerson, save, useCrm } from '../data/db'
 import { AI_LABELS, SCORES, checkAll, scoreBusy, useScores } from '../data/score'
-import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, reportsTo, waLink, leadNo, type LeadFilters } from '../data/store'
+import { LEADS, NO_FILTERS, OPEN_LEAD, SALESPEOPLE, scoreOf, leadValues, managerOf, managers, matchesFilters, reportsTo, waLink, leadNo, phoneKey, type LeadFilters } from '../data/store'
 import { SESSION } from '../data/auth'
 import {
   COLLECTIONS,
@@ -22,6 +23,7 @@ import {
   avatar,
   STAGES,
   STAGE_COLOR,
+  DECISION_COLOR,
   TEMP_PILL,
   type Lead,
   type Stage,
@@ -133,16 +135,19 @@ function FilterBar({ bar }: { bar: Bar }) {
       </label>
       <Select wide label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
       <Select wide label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
+      <Select wide label="Decision" value={f.decision ?? 'Active'} options={['Active', 'Not interested', 'Future contact', 'All']} onChange={set('decision')} />
       {SESSION.user!.role === 'owner' && managers().length ? (
         <Select wide label="Manager" value={f.manager} options={['All', ...managers()]} onChange={set('manager')} />
       ) : null}
-      <Select
-        wide
-        label="Salesperson"
-        value={f.rep}
-        options={['All', 'Unassigned', ...SALESPEOPLE.filter((r) => f.manager === 'All' || reportsTo(r, f.manager))]}
-        onChange={set('rep')}
-      />
+      {SESSION.user!.role === 'sales' ? null : (
+        <Select
+          wide
+          label="Salesperson"
+          value={f.rep}
+          options={['All', 'Unassigned', ...SALESPEOPLE.filter((r) => f.manager === 'All' || reportsTo(r, f.manager))]}
+          onChange={set('rep')}
+        />
+      )}
       <Select wide label="Date" value={f.date} options={['All time', 'This month', 'This week', 'Today', 'Custom range']} onChange={set('date')} />
       <Select wide label="Collection" value={f.collection} options={['All', ...COLLECTIONS]} onChange={set('collection')} />
       <Select wide label="Campaign" value={f.campaign} options={['All', ...CAMPAIGN_NAMES]} onChange={set('campaign')} />
@@ -174,7 +179,7 @@ function FilterBar({ bar }: { bar: Bar }) {
  * exportLeads opens the export dialog for any set of leads ("Export these" uses it too).
  */
 function useLeadIO(go: (r: Route) => void, bar: Bar) {
-  const [open, setOpen] = useState<'import' | 'add' | { leads: Lead[]; what: string; init: Filters } | null>(null)
+  const [open, setOpen] = useState<'import' | 'add' | 'deleted' | { leads: Lead[]; what: string; init: Filters } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
   const close = () => setOpen(null)
   const done = (message: string) => {
@@ -207,6 +212,12 @@ function useLeadIO(go: (r: Route) => void, bar: Bar) {
           Export
         </button>
       ) : null}
+      {SESSION.user!.role === 'owner' && DELETED.length ? (
+        <button type="button" className={btn} onClick={() => setOpen('deleted')}>
+          <Trash2 size={16} />
+          Deleted ({DELETED.length})
+        </button>
+      ) : null}
       {can('leads.add') ? (
         <button
           type="button"
@@ -223,6 +234,45 @@ function useLeadIO(go: (r: Route) => void, bar: Bar) {
   const dialogs = (
     <>
       {open === 'import' ? <ImportDialog onClose={close} onDone={done} /> : null}
+      {open === 'deleted' ? (
+        <Modal title={`Deleted leads (${DELETED.length})`} onClose={close}>
+          {DELETED.length ? (
+            <ul className="m-0 flex max-h-[60vh] list-none flex-col divide-y divide-line-soft overflow-y-auto p-0">
+              {DELETED.map((l) => {
+                const d = DOC.leads[l.id]?.deleted
+                return (
+                  <li key={l.id} className="flex items-center gap-3 py-2.5">
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate text-[13px] font-semibold text-ink">
+                        {l.no ? <span className="mr-1.5 font-mono font-normal text-ink-mute">{leadNo(l.no)}</span> : null}
+                        {l.name}
+                      </span>
+                      <span className="text-xs text-ink-mute">
+                        {l.stage} · {l.rep}
+                        {d ? ` · deleted by ${d.by} on ${new Date(d.at).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })}` : ''}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const err = save([{ t: 'del', id: l.id, restore: true }])
+                        bar.refresh()
+                        setToast(err ?? `${l.name} restored.`)
+                        if (!err && DELETED.length === 0) close()
+                      }}
+                      className="min-h-9 cursor-pointer rounded-lg border border-line bg-surface px-3 text-[13px] font-semibold text-ink"
+                    >
+                      Restore
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : (
+            <p className="m-0 text-[13px] text-ink-mute">No deleted leads.</p>
+          )}
+        </Modal>
+      ) : null}
       {open === 'add' ? (
         <AddLeadDialog
           onClose={close}
@@ -267,7 +317,7 @@ function ViewSwitch({ view, go }: { view: 'list' | 'kanban'; go: (r: Route) => v
   return (
     <div role="group" aria-label="View" className="flex gap-1 rounded-xl bg-chip p-1">
       {tab('list', 'leads', 'List', <IconList />)}
-      {tab('kanban', 'kanban', 'Kanban', <IconKanban />)}
+      {tab('kanban', 'kanban', 'Board', <IconKanban />)}
     </div>
   )
 }
@@ -365,6 +415,12 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
         >
           {l.stage}
         </span>
+        {l.flag ? (
+          <span className="mt-1 block w-fit whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-semibold text-white" style={{ background: DECISION_COLOR[l.flag] }}>
+            {l.flag}
+            {l.flagDate ? ` · ${l.flagDate}` : ''}
+          </span>
+        ) : null}
       </td>
       <td className="px-3 py-3">
         <Pill tone={TEMP_PILL[l.status]}>{l.status}</Pill>
@@ -425,6 +481,9 @@ export function RepeatBadge({ l }: { l: Lead }) {
   )
 }
 
+/** The board card's left edge, by temperature. */
+const TEMP_EDGE: Record<Lead['status'], string> = { Hot: '#D2453A', Warm: '#E0A21B', Cold: '#5B8BD0' }
+
 const KanbanCard = memo(function KanbanCard({
   k,
   score,
@@ -438,6 +497,11 @@ const KanbanCard = memo(function KanbanCard({
   onDragEnd: () => void
 }) {
   const [initials, bg] = avatar(k.rep)
+  const hni = k.category === 'HNI' || k.category === 'Ultra HNI'
+  // Call and WhatsApp straight from the card, unless the number is masked or missing.
+  const dial = !k.phone.includes('•') && phoneKey(k.phone).length === 10 ? phoneKey(k.phone) : ''
+  const iconBtn =
+    'flex h-7 w-7 items-center justify-center rounded-lg border border-line-soft bg-surface text-ink-soft no-underline transition-colors hover:border-line hover:text-plum'
   return (
     <article
       draggable
@@ -446,37 +510,84 @@ const KanbanCard = memo(function KanbanCard({
         e.dataTransfer.effectAllowed = 'move'
       }}
       onDragEnd={onDragEnd}
-      className="flex min-w-0 shrink-0 cursor-grab flex-col gap-2 rounded-xl border border-[#E2DCD8] bg-surface p-3 [overflow-wrap:anywhere] active:cursor-grabbing"
+      className="group relative flex min-w-0 shrink-0 cursor-grab flex-col gap-2.5 overflow-hidden rounded-xl border border-[#E2DCD8] bg-surface py-3 pr-3 pl-4 shadow-[0_1px_2px_rgba(28,26,25,0.04)] transition-shadow [overflow-wrap:anywhere] hover:shadow-[0_6px_16px_rgba(28,26,25,0.09)] active:cursor-grabbing"
     >
-      <div className="flex items-start justify-between gap-2">
-        <a
-          href="#/lead"
-          draggable={false}
-          onClick={(e) => {
-            e.preventDefault()
-            onOpen(k.id)
-          }}
-          title={k.name}
-          className="inline-flex min-w-0 items-center gap-1.5 text-sm font-semibold text-ink no-underline"
-        >
-          <SourceLogo source={k.source} />
-          <span className="truncate">{k.name}</span>
-        </a>
+      <span aria-hidden="true" className="absolute inset-y-0 left-0 w-[3px]" style={{ background: TEMP_EDGE[k.status] }} />
+
+      <header className="flex items-start gap-2">
+        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <a
+            href="#/lead"
+            draggable={false}
+            onClick={(e) => {
+              e.preventDefault()
+              onOpen(k.id)
+            }}
+            title={k.name}
+            className="line-clamp-2 text-[14px] leading-5 font-semibold text-ink no-underline hover:text-plum"
+          >
+            {k.name}
+          </a>
+          <span className="flex min-w-0 items-center gap-1.5 text-[11px] text-ink-mute">
+            <span className="font-mono">{k.no ? leadNo(k.no) : 'New'}</span>
+            <span aria-hidden="true">·</span>
+            <SourceLogo source={k.source} />
+            <span className="truncate">{k.source}</span>
+          </span>
+        </div>
         <Pill tone={TEMP_PILL[k.status]}>{k.status}</Pill>
-      </div>
-      <span className="text-xs break-words text-ink-mute">
-        {k.no ? <span className="font-mono text-ink-soft">{leadNo(k.no)} · </span> : null}
-        {k.collection} · {k.source}
-      </span>
-      <AiBadge s={score} />
-      <span className={`text-xs ${k.late ? 'font-semibold text-bad' : 'text-ink'}`}>
-        {k.next}
-      </span>
-      <div className="flex items-center gap-2 border-t border-line-soft pt-2">
+      </header>
+
+      <ul className="m-0 flex list-none flex-col gap-1 p-0 text-xs text-ink-soft">
+        <li className="flex min-w-0 items-center gap-2" title={[k.collection, ...(k.collections ?? [])].join(', ')}>
+          <Gem size={13} aria-hidden="true" className="shrink-0 text-ink-mute" />
+          <span className="truncate font-medium text-ink">{k.collection}</span>
+          {k.collections?.length ? <span className="shrink-0 rounded bg-chip px-1 text-[10px] font-semibold text-ink-soft">+{k.collections.length}</span> : null}
+        </li>
+        <li className="flex min-w-0 items-center gap-2">
+          <Clock size={13} aria-hidden="true" className="shrink-0 text-ink-mute" />
+          <span className="truncate">Received {k.received}</span>
+        </li>
+      </ul>
+
+      {score || hni || k.flag ? (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {hni ? <span className="rounded-full bg-[#FFF4E5] px-2 py-0.5 text-[11px] font-semibold text-[#8A4B00]">{k.category}</span> : null}
+          {k.flag ? (
+            <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold text-white" style={{ background: DECISION_COLOR[k.flag] }}>
+              {k.flag}
+            </span>
+          ) : null}
+          <AiBadge s={score} />
+        </div>
+      ) : null}
+
+      <p
+        className={`m-0 flex items-start gap-2 rounded-lg px-2.5 py-2 text-xs leading-4 ${
+          k.late ? 'bg-[#FDECEA] text-bad' : k.next ? 'bg-ground text-ink-soft' : 'border border-dashed border-line text-ink-mute'
+        }`}
+      >
+        <CalendarClock size={13} aria-hidden="true" className="mt-px shrink-0" />
+        <span className="min-w-0">
+          <span className="block text-[10px] font-semibold tracking-wide uppercase opacity-80">{k.late ? 'Overdue' : 'Next step'}</span>
+          <span className={k.late ? 'font-semibold' : ''}>{k.next || 'No task set'}</span>
+        </span>
+      </p>
+
+      <footer className="flex items-center gap-2 border-t border-line-soft pt-2.5">
         <Avatar initials={initials} bg={bg} />
-        <span className="min-w-0 truncate text-xs text-[#3F3A36]">{k.rep}</span>
-        <span className="ml-auto shrink-0 text-xs text-ink-mute">{k.received}</span>
-      </div>
+        <span className={`min-w-0 flex-1 truncate text-xs font-medium ${k.rep === 'Unassigned' ? 'text-ink-mute italic' : 'text-[#3F3A36]'}`}>{k.rep}</span>
+        {dial ? (
+          <>
+            <a href={`tel:+91${dial}`} draggable={false} aria-label={`Call ${k.name}`} title="Call" className={iconBtn}>
+              <Phone size={13} />
+            </a>
+            <a href={waLink(k.phone)} target="_blank" rel="noreferrer" draggable={false} aria-label={`WhatsApp ${k.name}`} title="WhatsApp" className={iconBtn}>
+              <MessageCircle size={13} />
+            </a>
+          </>
+        ) : null}
+      </footer>
     </article>
   )
 })

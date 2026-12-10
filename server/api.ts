@@ -19,6 +19,8 @@ export type Env = {
   ADMIN_EMAIL?: string
   ADMIN_PASSWORD?: string
   ADMIN_NAME?: string
+  /** Encrypts a viewable copy of staff passwords (server/auth.ts). Without it, passwords cannot be viewed. */
+  PASSWORD_KEY?: string
   /** Meta webhooks: the app secret signs each call; the verify token is any string, typed in both places. */
   META_APP_SECRET?: string
   META_VERIFY_TOKEN?: string
@@ -29,7 +31,7 @@ export type Env = {
 /** One store per request or cron run: a save is compared with what that same store last read (server/db.ts). */
 const storeOf = (env: Env) => supabaseStore(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY)
 export type Ctx = { waitUntil(p: Promise<unknown>): void }
-const authOf = (env: Env, store: Store) => ({ store, ADMIN_EMAIL: env.ADMIN_EMAIL, ADMIN_PASSWORD: env.ADMIN_PASSWORD, ADMIN_NAME: env.ADMIN_NAME })
+const authOf = (env: Env, store: Store) => ({ store, ADMIN_EMAIL: env.ADMIN_EMAIL, ADMIN_PASSWORD: env.ADMIN_PASSWORD, ADMIN_NAME: env.ADMIN_NAME, PASSWORD_KEY: env.PASSWORD_KEY })
 
 /** The app polls these every 15-60 s: they answer with an ETag, and 304 when nothing was saved since. */
 const POLLED = ['/api/crm', '/api/meta', '/api/score']

@@ -1,19 +1,19 @@
 import { useState, type FormEvent } from 'react'
-import { MessageCircle } from 'lucide-react'
+import { MessageCircle, Pencil, Trash2 } from 'lucide-react'
 import type { Route } from '../components/Shell'
 import { IconBack, IconCalendar, IconPhone, IconPlus, SourceLogo } from '../components/icons'
 import { AiBadge, Card, CardHead, Pill, Segmented, Select, Toast } from '../components/ui'
 import { PARTS, checkLeads, scoreBusy, useScores } from '../data/score'
 import { getActivity, useCrmStore } from '../data/crm'
-import { CallDialog, moveLead, StageDialog, TaskDialog } from '../components/CrmDialogs'
+import { CallDialog, DecisionDialog, moveLead, StageDialog, TaskDialog } from '../components/CrmDialogs'
 import { Modal } from '../components/LeadIO'
 import { SESSION } from '../data/auth'
 import { can, CATEGORIES, DOC, purchasesOf, samePerson, save, useCrm } from '../data/db'
 import { CopilotCard, KeyDateRows, WishlistCard } from '../components/LeadModules'
-import { LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, managerOf, managers, scoreOf, aiChecks, waLink, leadNo } from '../data/store'
-import { COLLECTIONS, STAGE_COLOR, TEMP_PILL, type Lead, type Stage } from '../data/types'
+import { FORM_INFO, LEADS, OPEN_LEAD, SALESPEOPLE, TASKS, isEventImport, managerOf, managers, scoreOf, aiChecks, waLink, leadNo } from '../data/store'
+import { COLLECTIONS, DECISIONS, DECISION_COLOR, STAGE_COLOR, TEMP_PILL, type Decision, type Lead, type Stage, type Task } from '../data/types'
 
-/** The stages a lead walks through in order. The rest are outcomes, shown apart. */
+/** The stages a lead walks through in order. Decisions (Not interested, Future contact) sit beside them. */
 const PATH: Stage[] = [
   'New lead',
   'Messaged',
@@ -24,9 +24,9 @@ const PATH: Stage[] = [
   'Visit scheduled',
   'Purchased',
 ]
-const OUTCOMES: Stage[] = ['Not interested', 'Future contact']
 
 const SALES = ['Unassigned', ...SALESPEOPLE]
+const TASK_ICON = 'flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md border-0 bg-transparent text-ink-mute hover:bg-well hover:text-ink'
 /** An event as a dropdown choice: name and date, so two events with one name stay apart. */
 const eventLabel = (id?: string) => {
   const x = DOC.events.find((e) => e.id === id)
@@ -148,12 +148,16 @@ function LeadView({ L, go }: Props & { L: Lead }) {
   const stage = L.stage
   const e = DOC.leads[L.id] ?? {}
   const [dialog, setDialog] = useState<'call' | 'task' | Stage | null>(null)
+  const [decision, setDecision] = useState<Decision | '' | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const boss = SESSION.user?.role === 'owner' || SESSION.user?.role === 'manager'
   const [field, setField] = useState<Field | null>(null)
   // Owner or manager filling in the price of a sale a salesperson logged without one.
   const [pricing, setPricing] = useState<{ n: number; amount: string; bill: string } | null>(null)
   const seller = SESSION.user?.role === 'sales'
   const [tab, setTab] = useState<'overview' | 'profile' | 'quotes' | 'activity'>('overview')
   const c = e.contact ?? {}
+  const form = FORM_INFO.get(L.id)
   const editable = can('leads.edit')
   /** The button for a contact row: Edit when there is a value, + Add when not, nothing without edit rights. */
   const act = (f: Field, value: string | null | undefined) =>
@@ -161,7 +165,10 @@ function LeadView({ L, go }: Props & { L: Lead }) {
       ? {}
       : { action: value ? 'Edit' : `+ Add ${f.label.toLowerCase()}`, onAction: () => setField(f) }
   const [note, setNote] = useState('')
-  const task = TASKS.find((t) => !t.done && (t.leadId ? t.leadId === L.id : t.lead === L.name))
+  const openTasks = TASKS.filter((t) => !t.done && (t.leadId ? t.leadId === L.id : t.lead === L.name)).sort((a, b) =>
+    `${a.date ?? ''}${a.at ?? ''}`.localeCompare(`${b.date ?? ''}${b.at ?? ''}`),
+  )
+  const [editTask, setEditTask] = useState<Task | null>(null)
   const dupes = samePerson(L)
   const [toast, setToast] = useState<string | null>(null)
   const [checking, setChecking] = useState(false)
@@ -184,8 +191,9 @@ function LeadView({ L, go }: Props & { L: Lead }) {
   }
 
   const reached = PATH.indexOf(stage)
+  const been = new Set(L.reached ?? PATH.slice(0, reached + 1))
   /** Save, and say what went wrong if it was refused. */
-  const edit = (patch: { rep?: string; status?: string; collection?: string; category?: string; event?: string; refBy?: string }, ok: string) =>
+  const edit = (patch: { rep?: string; status?: string; collection?: string; collections?: string[]; category?: string; event?: string; refBy?: string }, ok: string) =>
     setToast(save([{ t: 'lead', id: L.id, name: L.name, patch }]) ?? ok)
 
   const addNote = () => {
@@ -242,6 +250,12 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                 />
                 {stage}
               </span>
+              {L.flag ? (
+                <span className="rounded-md px-2 py-1 text-xs font-semibold text-white" style={{ background: DECISION_COLOR[L.flag] }}>
+                  {L.flag}
+                  {L.flagDate ? ` · ${L.flagDate}` : ''}
+                </span>
+              ) : null}
             </div>
             <p className="m-0 text-sm text-ink-soft">
               {L.no ? <span className="font-mono">{leadNo(L.no)} · </span> : null}
@@ -273,10 +287,20 @@ function LeadView({ L, go }: Props & { L: Lead }) {
               <IconPlus />
               Add task
             </button>
+            {boss ? (
+              <button
+                type="button"
+                onClick={() => setDeleting(true)}
+                className="flex min-h-10 cursor-pointer items-center gap-2 rounded-[10px] border border-line bg-surface px-3.5 text-[13px] font-semibold text-bad"
+              >
+                <Trash2 size={15} />
+                Delete
+              </button>
+            ) : null}
           </div>
         </div>
 
-        {/* Stage track is the stage control: click a step to move the lead there. Dead-end outcomes sit beside it. */}
+        {/* Stage track is the stage control: click a step to move the lead there. Steps it skipped stay grey. Decisions sit beside it. */}
         <div className="flex flex-wrap items-end gap-x-6 gap-y-3 border-t border-line-soft pt-4">
           <ol aria-label="Stage" className="m-0 grid min-w-0 flex-1 basis-[480px] list-none gap-1.5 p-0 [grid-template-columns:repeat(auto-fit,minmax(70px,1fr))]">
             {PATH.map((s, i) => (
@@ -285,13 +309,13 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                   type="button"
                   aria-current={i === reached ? 'step' : undefined}
                   onClick={() => changeStage(s)}
-                  title={i === reached ? 'Current stage' : 'Move to ' + s}
+                  title={i === reached ? 'Current stage' : `${been.has(s) ? '' : 'Skipped · '}Move to ${s}`}
                   className="group flex w-full cursor-pointer flex-col gap-1.5 rounded-md border-0 bg-transparent px-0 py-1 text-left"
                 >
                   <span
                     aria-hidden="true"
                     className="block h-1.5 w-full rounded-full transition-opacity group-hover:opacity-70"
-                    style={{ background: i <= reached ? STAGE_COLOR[stage] : 'var(--color-line)' }}
+                    style={{ background: been.has(s) ? STAGE_COLOR[stage] : 'var(--color-line)' }}
                   />
                   <span
                     className={`text-[11px] ${i === reached ? 'font-semibold text-ink' : 'font-medium text-ink-mute group-hover:text-ink'}`}
@@ -303,25 +327,27 @@ function LeadView({ L, go }: Props & { L: Lead }) {
             ))}
           </ol>
 
-          <div role="group" aria-label="Other outcomes" className="flex items-center gap-1.5 border-l border-line-soft pl-6">
-            {OUTCOMES.map((s) => (
+          <div role="group" aria-label="Decision" className="flex items-center gap-1.5 border-l border-line-soft pl-6">
+            {DECISIONS.map((s) => (
               <button
                 key={s}
                 type="button"
-                aria-pressed={stage === s}
-                onClick={() => changeStage(s)}
+                aria-pressed={L.flag === s}
+                title={L.flag === s ? 'Click to take this decision off' : `Mark ${s}; the stage stays`}
+                onClick={() => (can('leads.stage') ? setDecision(L.flag === s ? '' : s) : setToast('You are not allowed to change stages.'))}
                 className={`min-h-8 cursor-pointer whitespace-nowrap rounded-lg border px-2.5 text-[12px] font-semibold ${
-                  stage === s ? 'border-ink bg-chip text-ink' : 'border-line bg-surface text-ink-soft'
+                  L.flag === s ? 'border-transparent text-white' : 'border-line bg-surface text-ink-soft'
                 }`}
+                style={L.flag === s ? { background: DECISION_COLOR[s] } : undefined}
               >
-                {s}
+                {L.flag === s ? `✓ ${s}` : s}
               </button>
             ))}
           </div>
         </div>
         <p className="m-0 -mt-1 text-[12px] text-ink-mute">
-          Click a step to move this lead. &ldquo;Visit scheduled&rdquo; asks for the time, &ldquo;Future contact&rdquo; for the date,
-          and &ldquo;Purchased&rdquo; for what they bought. The follow-up tasks are made for you.
+          Click a step to move this lead. &ldquo;Visit scheduled&rdquo; asks for the time and &ldquo;Purchased&rdquo; for what they bought.
+          &ldquo;Not interested&rdquo; and &ldquo;Future contact&rdquo; are decisions: the stage stays, and clicking again takes them off.
         </p>
       </Card>
 
@@ -455,8 +481,8 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                       [{ key: 'phone', label: 'Phone', type: 'tel' }, L.phone === 'No phone' ? null : L.phone, c.phone ? 'Edited' : 'From Meta'],
                       [{ key: 'alt', label: 'Alternate phone', type: 'tel' }, c.alt, undefined],
                       [{ key: 'email', label: 'Email', type: 'email' }, L.email || null, c.email ? 'Edited' : 'From Meta'],
-                      [{ key: 'city', label: 'City / area' }, c.city, undefined],
-                      [{ key: 'address', label: 'Address' }, c.address, undefined],
+                      [{ key: 'city', label: 'City / area' }, c.city || form?.city, c.city ? undefined : 'From Meta form'],
+                      [{ key: 'address', label: 'Address' }, c.address || form?.address, c.address ? undefined : 'From Meta form'],
                     ] as [Field, string | null | undefined, string | undefined][]
                   ).map(([f, value, chip]) => (
                     <Row
@@ -609,7 +635,49 @@ function LeadView({ L, go }: Props & { L: Lead }) {
             {can('leads.edit') ? (
               <>
                 <Select label="Status" value={L.status} options={['Hot', 'Warm', 'Cold']} onChange={(v) => edit({ status: v }, `Marked ${v}.`)} wide />
-                <Select label="Collection" value={L.collection} options={COLLECTIONS} onChange={(v) => edit({ collection: v }, `Collection set to ${v}.`)} wide />
+                {SESSION.user?.role === 'owner' || !L.collection || L.collection === '—' ? (
+                  <Select label="Collection" value={L.collection} options={[...new Set([L.collection, ...COLLECTIONS])]} onChange={(v) => edit({ collection: v }, `Collection set to ${v}.`)} wide />
+                ) : (
+                  <p className="m-0 flex flex-col gap-1 text-xs font-medium text-ink-mute">
+                    Original collection
+                    <span className="text-[13px] font-semibold text-ink" title="Only the owner can change the collection the lead came in for">
+                      {L.collection}
+                    </span>
+                  </p>
+                )}
+                <div className="flex flex-col gap-1.5 text-xs font-medium text-ink-mute">
+                  Also interested in
+                  {L.collections?.length ? (
+                    <span className="flex flex-wrap gap-1.5">
+                      {L.collections.map((c) => (
+                        <span key={c} className="inline-flex items-center gap-1 rounded-md bg-chip px-2 py-0.5 text-[12px] font-medium text-ink">
+                          {c}
+                          {SESSION.user?.role === 'owner' ? (
+                            <button
+                              type="button"
+                              aria-label={`Remove ${c}`}
+                              onClick={() => edit({ collections: L.collections!.filter((x) => x !== c) }, `${c} removed.`)}
+                              className="cursor-pointer border-0 bg-transparent p-0 text-ink-mute hover:text-bad"
+                            >
+                              ×
+                            </button>
+                          ) : null}
+                        </span>
+                      ))}
+                    </span>
+                  ) : null}
+                  <select
+                    aria-label="Add a collection"
+                    value=""
+                    onChange={(ev) => ev.target.value && edit({ collections: [...(L.collections ?? []), ev.target.value] }, `${ev.target.value} added.`)}
+                    className="min-h-10 w-full rounded-[10px] border border-[#DCD5D1] bg-surface px-2.5 text-[13px] text-ink"
+                  >
+                    <option value="">+ Add a collection</option>
+                    {COLLECTIONS.filter((c) => c !== L.collection && !L.collections?.includes(c)).map((c) => (
+                      <option key={c}>{c}</option>
+                    ))}
+                  </select>
+                </div>
                 <Select
                   label="Category"
                   value={L.category || 'Regular'}
@@ -792,13 +860,38 @@ function LeadView({ L, go }: Props & { L: Lead }) {
                 </a>
               }
             />
-            {task ? (
-              <div className="flex flex-col gap-0.5 rounded-[10px] bg-[#F3EFF1] p-3">
-                <span className="text-[13px] font-semibold text-plum">
-                  {task.title} — {task.time}
-                </span>
-                <span className="text-xs text-ink-mute">{task.rep} · also shows in the Calendar</span>
-              </div>
+            {openTasks.length ? (
+              <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+                {openTasks.map((t, i) => (
+                  <li key={t.id} className={`flex items-start gap-2 rounded-[10px] p-3 ${i === 0 ? 'bg-[#F3EFF1]' : 'border border-line-soft'}`}>
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span className={`text-[13px] font-semibold ${i === 0 ? 'text-plum' : 'text-ink'}`}>
+                        {t.title} — {t.time}
+                      </span>
+                      <span className="text-xs text-ink-mute">
+                        {t.rep}
+                        {i === 0 ? ' · next up, also in the Calendar' : ''}
+                      </span>
+                    </span>
+                    {can('tasks.edit') ? (
+                      <button type="button" aria-label={`Edit ${t.title}`} title="Edit task" onClick={() => setEditTask(t)} className={TASK_ICON}>
+                        <Pencil size={14} />
+                      </button>
+                    ) : null}
+                    {can('tasks.delete') ? (
+                      <button
+                        type="button"
+                        aria-label={`Delete ${t.title}`}
+                        title="Delete task"
+                        onClick={() => window.confirm(`Delete the task "${t.title}"?`) && setToast(save([{ t: 'untask', id: t.id }]) ?? 'Task deleted.')}
+                        className={`${TASK_ICON} hover:text-bad`}
+                      >
+                        <Trash2 size={14} />
+                      </button>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
             ) : (
               <p className="m-0 text-[13px] text-ink-mute">No task yet.</p>
             )}
@@ -899,6 +992,18 @@ function LeadView({ L, go }: Props & { L: Lead }) {
 
       {dialog === 'call' ? <CallDialog lead={L} onClose={closeDialog} onDone={dialogDone} /> : null}
       {dialog === 'task' ? <TaskDialog lead={L} assign={can('tasks.assign') === true} onClose={closeDialog} onDone={dialogDone} /> : null}
+      {editTask ? (
+        <TaskDialog
+          lead={L}
+          task={editTask}
+          assign={can('tasks.assign') === true}
+          onClose={() => setEditTask(null)}
+          onDone={(msg) => {
+            setEditTask(null)
+            setToast(msg)
+          }}
+        />
+      ) : null}
       {/^Call \d$/.test(dialog ?? '') ? (
         <CallDialog lead={L} call={Number(dialog!.slice(5))} onClose={closeDialog} onDone={dialogDone} />
       ) : null}
@@ -914,6 +1019,42 @@ function LeadView({ L, go }: Props & { L: Lead }) {
             setToast(msg)
           }}
         />
+      ) : null}
+      {decision !== null ? (
+        <DecisionDialog
+          leads={[L]}
+          to={decision}
+          onClose={() => setDecision(null)}
+          onDone={(msg) => {
+            setDecision(null)
+            setToast(msg)
+          }}
+        />
+      ) : null}
+      {deleting ? (
+        <Modal title={`Delete ${L.name}?`} onClose={() => setDeleting(false)}>
+          <div className="flex flex-col gap-4">
+            <p className="m-0 text-[13px] text-ink-soft">
+              The lead leaves every list, board and report, and its open tasks are closed. Nothing is erased: the owner can restore it from Leads → Deleted leads.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => setDeleting(false)} className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-sm font-semibold text-ink-soft">
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const err = save([{ t: 'del', id: L.id }])
+                  if (err) return setToast(err)
+                  go('leads')
+                }}
+                className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-bad px-4 text-sm font-semibold text-white"
+              >
+                Delete lead
+              </button>
+            </div>
+          </div>
+        </Modal>
       ) : null}
       {toast ? <Toast text={toast} onDismiss={() => setToast(null)} /> : null}
     </>

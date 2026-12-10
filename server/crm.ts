@@ -11,6 +11,7 @@
 // fine for a store team of tens. Move to D1 or a Durable Object when that bites.
 import type { MetaData } from './meta.ts'
 import { attribute, psidOf, scopeMeta } from './scope.ts'
+import { DATE_ERROR, EMAIL_ERROR, PHONE_ERROR, validDate, validEmail, validPhone } from './valid.ts'
 
 type Row = Record<string, any>
 type Store = {
@@ -64,7 +65,23 @@ export type Edit = {
   event?: string
   /** Who sent them, as typed. */
   refBy?: string
+  /** A decision on the lead, kept apart from its stage so the progress stays: 'Not interested' or 'Future contact'. */
+  flag?: string
+  /** Future contact: the day to get back to them. */
+  flagDate?: string
+  /** Every stage this lead has been at, so the stage bar greys out the ones it skipped. Missing = all up to its stage. */
+  reached?: string[]
+  /** Soft delete: hidden everywhere; the owner can restore it. */
+  deleted?: { at: string; by: string }
+  /** Collections added on top of the lead's original one. */
+  collections?: string[]
 }
+/** The pipeline in order. Decisions (DECISIONS) are flags on top of it, not stages. */
+export const PIPELINE = ['New lead', 'Messaged', 'Call 1', 'Call 2', 'Call 3', 'Call 4', 'Visit scheduled', 'Purchased'] as const
+export const DECISIONS = ['Not interested', 'Future contact'] as const
+/** The stages a lead has been at: its log of them, or for older leads every stage up to the current one. */
+export const reachedOf = (e: Edit | undefined, stage: string): string[] =>
+  e?.reached?.length ? e.reached : PIPELINE.slice(0, Math.max(0, PIPELINE.indexOf(stage as (typeof PIPELINE)[number])) + 1)
 export const CONTACT_FIELDS = ['name', 'phone', 'alt', 'email', 'city', 'birthday', 'anniversary', 'address'] as const
 export type Contact = Partial<Record<(typeof CONTACT_FIELDS)[number], string>>
 export type Access = Record<string, boolean | string>
@@ -106,7 +123,9 @@ export type Doc = {
 }
 
 export type Op =
-  | { t: 'lead'; id: string; name?: string; patch: Pick<Edit, 'stage' | 'rep' | 'status' | 'collection' | 'purchase' | 'visitAt' | 'contact' | 'category' | 'event' | 'refBy'> & { followDate?: string; outcome?: string } }
+  | { t: 'lead'; id: string; name?: string; patch: Pick<Edit, 'stage' | 'rep' | 'status' | 'collection' | 'collections' | 'purchase' | 'visitAt' | 'contact' | 'category' | 'event' | 'refBy' | 'flag'> & { followDate?: string; outcome?: string } }
+  /** Owner or manager: soft-delete a lead. restore: owner only, brings it back. */
+  | { t: 'del'; id: string; restore?: boolean }
   | { t: 'note'; id: string; text: string }
   /** Owner or manager fills in the price of a sale a salesperson logged (purchases[n]). */
   | { t: 'price'; id: string; n: number; amount: number; weight?: string; bill?: string }
@@ -145,7 +164,6 @@ export const AUTO_RULES: { group: string; rules: { id: string; title: string; su
     group: 'Around a visit or a date',
     rules: [
       { id: 'visit', title: 'Studio visit is booked', sub: 'Visit task at that time, plus a confirm call task 2 hours before' },
-      { id: 'future', title: 'Lead moves to Future contact', sub: 'Task on the chosen date, also shown in the Calendar' },
       { id: 'postVisit', title: 'Visit ends without a sale, or a no-show', sub: 'Follow-up call task the next day' },
     ],
   },
@@ -265,8 +283,17 @@ export function fillDoc(d: Partial<Doc> | null | undefined): Doc {
     .filter((t) => t.auto !== 'assigned' && t.auto !== 'unassigned')
     .map((t) => (t.type === 'Site visit' ? { ...t, type: 'Studio visit' } : t))
   // 'No reply' is a call result now, not a stage: those leads stay at their last call.
-  const leads = Object.fromEntries(Object.entries(d.leads ?? {}).map(([id, e]) => [id, e.stage === 'No reply' ? { ...e, stage: 'Call 4' } : e]))
-  const added = (d.added ?? []).map((l) => (l.stage === 'No reply' ? { ...l, stage: 'Call 4' } : l))
+  // 'Not interested' and 'Future contact' are decisions now: the lead goes back to the stage it was at, with the flag.
+  const before = (e: Edit) => [...(e.log ?? [])].reverse().find((x) => x.kind === 'stage' && x.text.endsWith(`→ ${e.stage}`))?.text.match(/^Stage: (.+) → /)?.[1]
+  const unstage = (e: Edit): Edit => {
+    if (e.stage === 'No reply') return { ...e, stage: 'Call 4' }
+    if (!(DECISIONS as readonly string[]).includes(e.stage ?? '')) return e
+    const back = before(e)
+    return { ...e, stage: back && (PIPELINE as readonly string[]).includes(back) ? back : 'New lead', flag: e.flag ?? e.stage }
+  }
+  const leads = Object.fromEntries(Object.entries(d.leads ?? {}).map(([id, e]) => [id, unstage(e)]))
+  const added = (d.added ?? []).map((l) => (l.stage === 'No reply' ? { ...l, stage: 'Call 4' } : (DECISIONS as readonly string[]).includes(l.stage) ? { ...l, stage: 'New lead' } : l))
+  for (const l of d.added ?? []) if ((DECISIONS as readonly string[]).includes(l.stage) && !leads[l.id]?.flag) leads[l.id] = { ...leads[l.id], flag: l.stage }
   return {
     ...f,
     ...d,
@@ -294,6 +321,15 @@ const stageOf = (doc: Doc, id: string): string =>
   doc.leads[id]?.stage ?? doc.added.find((l) => l.id === id)?.stage ?? 'New lead'
 const nameOf = (doc: Doc, id: string, given?: string) => given || doc.added.find((l) => l.id === id)?.name || 'this lead'
 const clip = (s: unknown, n = 2000) => String(s ?? '').slice(0, n)
+/** A contact value that is not valid, or null. Empty is fine (it clears the field); 'No phone' is a lead without one. */
+export const fieldError = (k: string, v: string): string | null => {
+  const x = v.trim()
+  if (!x || x === 'No phone') return null
+  if ((k === 'phone' || k === 'alt') && !validPhone(x)) return PHONE_ERROR
+  if (k === 'email' && !validEmail(x)) return EMAIL_ERROR
+  if ((k === 'birthday' || k === 'anniversary') && !validDate(x)) return DATE_ERROR
+  return null
+}
 
 /**
  * Apply edits to the doc in place. Returns an error, or null when every op was allowed.
@@ -324,9 +360,10 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
 
   const setStage = (id: string, name: string, to: string, extra: { visitAt?: string; followDate?: string } = {}) => {
     const from = stageOf(doc, id)
+    if (!(PIPELINE as readonly string[]).includes(to)) return 'That stage does not exist.'
     if (to === 'Visit scheduled' && !extra.visitAt) return 'Pick the visit date and time.'
-    if (to === 'Future contact' && !extra.followDate) return 'Pick the date to contact them again.'
     const e = edit(id)
+    reach(id, from, to)
     e.stage = to
     if (from !== to) log(id, 'stage', `Stage: ${from} → ${to}`)
     const tomorrow = localDay(now, 1)
@@ -343,15 +380,35 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       task('visit', id, name, 'Call', `Confirm visit with ${name}`, `Visit at ${time}`, date, minus2h(time))
       log(id, 'visit', `Visit booked for ${date} ${time}`)
     }
-    if (to === 'Future contact') {
-      close(id)
-      task('future', id, name, 'Future contact', `Contact ${name} again`, 'Asked to be contacted later', extra.followDate!, '11:00')
-    }
     if (to === 'Purchased') {
       close(id)
       task('purchased', id, name, 'Call', `Thank-you call: ${name}`, 'Bought 3 days ago', localDay(now, 3), '11:00')
     }
-    if (to === 'Not interested') close(id)
+    return null
+  }
+  /** Log that the lead is at `to`; the first time, older leads count every stage up to where they were. */
+  const reach = (id: string, from: string, to: string) => {
+    const e = edit(id)
+    const was = reachedOf(e, from)
+    if (!was.includes(to)) e.reached = [...was, to]
+    else e.reached ??= was
+  }
+  /** Mark a decision ('' takes it off). The stage and its progress stay. */
+  const setFlag = (id: string, name: string, flag: string, followDate?: string) => {
+    if (flag && !(DECISIONS as readonly string[]).includes(flag)) return 'Pick Not interested or Future contact.'
+    if (flag === 'Future contact' && !validDate(followDate ?? '')) return 'Pick the date to contact them again.'
+    const e = edit(id)
+    const was = e.flag
+    e.flag = flag || undefined
+    e.flagDate = flag === 'Future contact' ? followDate : undefined
+    log(id, 'stage', flag ? `Marked ${flag}${e.flagDate ? ` · contact on ${e.flagDate}` : ''}` : `${was ?? 'Decision'} removed`)
+    if (flag) close(id)
+    // Asked for: the task is made whatever the automatic rules say.
+    if (flag === 'Future contact')
+      doc.tasks.push({
+        id: `future-${id}-${now.getTime().toString(36)}-${n++}`, type: 'Future contact', title: `Contact ${name} again`, lead: name, leadId: id,
+        context: 'Asked to be contacted later', rep: repOf(doc, id), done: false, date: followDate, at: '11:00', auto: 'future',
+      })
     return null
   }
 
@@ -368,7 +425,12 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       if (patch.rep !== undefined && !can(user, 'leads.assign', s)) return 'You are not allowed to assign leads.'
       if (patch.rep !== undefined && user.role === 'manager' && user.team && ![user.name, 'Unassigned', ...(user.team ?? [])].includes(patch.rep))
         return 'You can assign leads only to your own salespeople.'
-      if ((patch.status !== undefined || patch.collection !== undefined) && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
+      if ((patch.status !== undefined || patch.collection !== undefined || patch.collections !== undefined) && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
+      // The collection the lead came in for is the owner's to change; others add collections beside it.
+      const first = doc.leads[op.id]?.collection ?? doc.added.find((l) => l.id === op.id)?.collection
+      if (patch.collection !== undefined && user.role !== 'owner' && first && first !== '—' && patch.collection !== first)
+        return 'Only the owner can change the original collection. Add another one instead.'
+      if (patch.flag !== undefined && !can(user, 'leads.stage', s)) return 'You are not allowed to change stages.'
       if (patch.stage !== undefined && !can(user, 'leads.stage', s)) return 'You are not allowed to change stages.'
       if (patch.contact && !can(user, 'leads.edit', s)) return 'You are not allowed to edit leads.'
       if ((patch.stage === 'Purchased' || patch.purchase) && !can(user, 'leads.purchase', s)) return 'You are not allowed to record purchases.'
@@ -405,6 +467,14 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       }
       if (patch.refBy !== undefined) e.refBy = clip(patch.refBy.trim(), 100) || undefined
       if (patch.collection !== undefined) e.collection = clip(patch.collection, 60)
+      if (patch.collections !== undefined) {
+        const list = [...new Set((Array.isArray(patch.collections) ? patch.collections : []).map((c) => clip(c, 60).trim()).filter(Boolean))].slice(0, 20)
+        const added = list.filter((c) => !(e.collections ?? []).includes(c))
+        // Owners may take one off; everyone else only adds.
+        if (user.role !== 'owner' && (e.collections ?? []).some((c) => !list.includes(c))) return 'Only the owner can remove a collection.'
+        e.collections = list.length ? list : undefined
+        if (added.length) log(op.id, 'edit', `Collection added: ${added.join(', ')}`)
+      }
       if (patch.contact) {
         // An empty value clears the field, so Meta's original shows again.
         const c = { ...e.contact }
@@ -412,6 +482,8 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
           const v = patch.contact[k]
           if (v === undefined) continue
           if (/•/.test(v)) return 'Phone numbers are hidden for you, so they cannot be edited.'
+          const bad = fieldError(k, v)
+          if (bad) return bad
           if (v.trim()) c[k] = clip(v.trim(), k === 'address' ? 300 : 100)
           else delete c[k]
         }
@@ -444,7 +516,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         log(op.id, 'purchase', `Bought ${next.items}${amount ? ` for ₹${amount.toLocaleString('en-IN')}` : ''}${via}${next.bill ? ` · bill ${next.bill}` : ''}`)
       }
       if (patch.stage !== undefined) {
-        const err = setStage(op.id, name, patch.stage, { visitAt: patch.visitAt, followDate: patch.followDate })
+        const err = setStage(op.id, name, patch.stage, { visitAt: patch.visitAt })
         if (err) return err
         // What happened on that call or message, when the salesperson wrote it down.
         if (patch.outcome?.trim()) {
@@ -452,6 +524,19 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
           log(op.id, patch.stage === 'Messaged' ? 'message' : 'call', `${patch.stage}: ${patch.outcome.trim()}`)
         }
       }
+      if (patch.flag !== undefined) {
+        const err = setFlag(op.id, name, patch.flag, patch.followDate)
+        if (err) return err
+        if (patch.outcome?.trim()) log(op.id, 'call', `${patch.flag || 'Decision removed'}: ${patch.outcome.trim()}`)
+      }
+    } else if (op.t === 'del') {
+      if (op.restore ? user.role !== 'owner' : user.role !== 'owner' && user.role !== 'manager')
+        return op.restore ? 'Only the owner can restore a lead.' : 'Only the owner or a manager can delete a lead.'
+      if (!mine(op.id)) return 'You can only delete leads you see.'
+      const e = edit(op.id)
+      e.deleted = op.restore ? undefined : { at, by: user.name }
+      log(op.id, 'edit', op.restore ? 'Restored' : 'Deleted')
+      if (!op.restore) close(op.id)
     } else if (op.t === 'price') {
       if (user.role === 'sales' || !can(user, 'leads.purchase', s) || !mine(op.id)) return 'Only the owner or a manager can price a sale.'
       const e = edit(op.id)
@@ -497,10 +582,10 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
             task('noAnswer', op.id, name, 'Call', `Call ${name} again`, `Call ${calls + 2} · no answer last time`, localDay(now, 1), localHM(now))
           }
         } else if (op.outcome === 'Talked') {
-          if (calls < 4 && !['Visit scheduled', 'Purchased', 'Future contact'].includes(stage)) err = setStage(op.id, name, `Call ${calls + 1}`)
+          if (calls < 4 && !['Visit scheduled', 'Purchased'].includes(stage)) err = setStage(op.id, name, `Call ${calls + 1}`)
         } else if (op.outcome === 'Visit booked') err = setStage(op.id, name, 'Visit scheduled', { visitAt: op.visitAt })
-        else if (op.outcome === 'Call later') err = setStage(op.id, name, 'Future contact', { followDate: op.followDate })
-        else if (op.outcome === 'Not interested') err = setStage(op.id, name, 'Not interested')
+        else if (op.outcome === 'Call later') err = setFlag(op.id, name, 'Future contact', op.followDate)
+        else if (op.outcome === 'Not interested') err = setFlag(op.id, name, 'Not interested')
         // 'No reply' and 'Other': the result is the record; the stage stays and the call task is ticked off.
       }
       if (err) return err
@@ -519,7 +604,10 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         v.arrived = at
         v.noShow = false
         e.visitAt ??= `${localDay(now)}T${localHM(now)}`
-        if (stageOf(doc, op.id) !== 'Purchased') e.stage = 'Visit scheduled'
+        if (stageOf(doc, op.id) !== 'Purchased') {
+          reach(op.id, stageOf(doc, op.id), 'Visit scheduled')
+          e.stage = 'Visit scheduled'
+        }
         close(op.id, ['Studio visit'])
         log(op.id, 'visit', `Arrived at the store${v.consultant ? `, with ${v.consultant}` : ''}${extra}`)
       } else if (op.state === 'no-show') {
@@ -536,6 +624,11 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       const l = op.lead
       if (!l || typeof l.id !== 'string' || !l.id) return 'That lead has no id.'
       const i = doc.added.findIndex((x) => x.id === l.id)
+      // Checked when typed in: a lead saved before these checks keeps what it has.
+      for (const k of ['phone', 'email'] as const) if (l[k] !== doc.added[i]?.[k]) {
+        const bad = fieldError(k, String(l[k] ?? ''))
+        if (bad) return bad
+      }
       if (i >= 0 && !mine(l.id)) return 'You can only change your own leads.'
       if (i < 0 && !can(user, 'leads.add', s) && !can(user, 'leads.import', s)) return 'You are not allowed to add leads.'
       // Without assign rights a lead lands with whoever added it.
@@ -548,6 +641,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
     } else if (op.t === 'task') {
       const t = op.task
       if (!t || typeof t.id !== 'string' || !t.title) return 'That task has no title.'
+      if (t.date && !validDate(String(t.date))) return DATE_ERROR
       const i = doc.tasks.findIndex((x) => x.id === t.id)
       const was = i >= 0 ? doc.tasks[i] : null
       if (!staff) {
@@ -587,8 +681,10 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       // Anyone who sees only some leads sends only those leads' entries: keep everyone else's.
       doc.modules = user.role === 'owner' || (staff && !ownOnly(user, 'leads', s)) ? v : mergeModules(doc.modules ?? {}, v, ownLead(doc, user))
     } else if (op.t === 'slot') {
-      if (user.role !== 'owner') return 'Only the owner can block time.'
+      if (!staff) return 'Only the owner and managers can block time.'
       const v = op.slot ?? {}
+      const had = doc.slots.find((x) => x.id === v.id)
+      if (had && user.role !== 'owner' && had.by !== user.name) return 'You can only change your own busy time.'
       if (typeof v.id !== 'string' || !v.id) return 'That time has no id.'
       if (!/^\d{4}-\d{2}-\d{2}$/.test(String(v.date))) return 'Pick the date.'
       // endDate: the last day of a busy time that runs over several days; empty = the same day.
@@ -602,7 +698,8 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
       if (i >= 0) doc.slots[i] = clean
       else doc.slots.push(clean)
     } else if (op.t === 'unslot') {
-      if (user.role !== 'owner') return 'Only the owner can free blocked time.'
+      const had = doc.slots.find((x) => x.id === op.id)
+      if (!staff || (had && user.role !== 'owner' && had.by !== user.name)) return 'You can only free your own busy time.'
       doc.slots = doc.slots.filter((x) => x.id !== op.id)
     } else if (op.t === 'history') {
       doc.history = [{ ...op.entry, at, by: user.name }, ...doc.history].slice(0, 100)
@@ -623,6 +720,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
         venue: clip(v.venue, 200),
         notes: clip(v.notes, 2000),
         sharedWith: list(v.sharedWith, 50),
+        staff: list(v.staff, 50),
         came: list(v.came, 5000),
         walkIns: money(v.walkIns),
         expenses: (Array.isArray(v.expenses) ? v.expenses : []).slice(0, 30).map((x: Row) => ({
@@ -647,7 +745,7 @@ export function applyOps(doc: Doc, ops: Op[], user: User, now = new Date()): str
 
 /** A salesperson's modules save: their own leads' entries from them, everyone else's kept as stored. */
 function mergeModules(stored: Row, mine: Row, own: (leadId: string) => boolean): Row {
-  const out: Row = { ...stored, catalogue: mine.catalogue ?? stored.catalogue, batches: stored.batches }
+  const out: Row = { ...stored, catalogue: mine.catalogue ?? stored.catalogue }
   for (const k of ['estimates', 'orders', 'activity', 'services'])
     out[k] = [...(stored[k] ?? []).filter((x: Row) => !own(x.leadId)), ...(mine[k] ?? []).filter((x: Row) => own(x.leadId))]
   const keep = Object.entries(stored.profiles ?? {}).filter(([id]) => !own(id))
@@ -682,8 +780,9 @@ export function viewDoc(doc: Doc, user: User): Doc {
     modules: leadsOwn && doc.modules ? { ...m, ...mergeModules({}, m, own) } : doc.modules,
     settings: { ...s, sheet: { ...s.sheet, url: s.sheet.url ? 'set' : '' } },
     history: [],
-    events: doc.events.filter((ev) => seesEvent(user, ev)),
-    // The owner's busy times are for managers, who book client visits around them.
+    // Read-only viewers (managers) get no costs: the event's money is for those who run it.
+    events: doc.events.filter((ev) => seesEvent(user, ev)).map((ev) => (can(user, 'events.edit', s) === true ? ev : { ...ev, expenses: [] })),
+    // The owner's and managers' busy times are for each other, to book client visits around them.
     slots: user.role === 'manager' ? doc.slots : [],
   }
 }

@@ -47,6 +47,8 @@ export type UserInput = { name: string; email: string; phone: string; role: Role
 export const createUser = (u: UserInput) => call<{ user: User }>('/api/users', 'POST', u).then((b) => b.user)
 export const updateUser = (id: string, patch: Partial<UserInput>) =>
   call<{ user: User }>(`/api/users/${id}`, 'PATCH', patch).then((b) => b.user)
+/** A staff password, for the owner (anyone) or a manager (self and their salespeople). Only passwords set since PASSWORD_KEY. */
+export const viewPassword = (id: string) => call<{ password: string }>(`/api/users/${id}/password`).then((b) => b.password)
 export const deleteUser = (id: string) => call(`/api/users/${id}`, 'DELETE')
 
 const ROLE_NAME = { owner: 'Owner', manager: 'Manager', sales: 'Salesperson', bdm: 'BDM' } as const

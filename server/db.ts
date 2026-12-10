@@ -106,7 +106,6 @@ const MODULES: Record<string, Spec> = {
   orders: T('custom_orders', 'id', 'id leadId title stage dueDate advance total notes createdAt', 'created_at.desc.nullslast,id.asc', { ...at, num: ['advance', 'total'] }),
   services: T('services', 'id', 'id leadId kind title amount status due createdAt', 'created_at.desc.nullslast,id.asc', { ...at, num: ['amount'] }),
   activity: T('activity_log', 'id', 'id leadId leadName at actor type summary detail', 'at.desc.nullslast,id.asc', { ts: ['at'] }),
-  batches: T('reengage_batches', 'id', 'id name occasion count createdAt template', 'created_at.desc.nullslast,id.asc', { ...at, num: ['count'] }),
   teams: T('teams', 'id', 'id name blurb baseRole reportsTo members builtIn', 'position.asc', { position: true }),
   collections: T('collections', 'name', 'name team words on', 'position.asc', { position: true, rename: { on: 'is_on' } }),
 }

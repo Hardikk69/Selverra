@@ -80,7 +80,7 @@ const doc: Doc = {
   modules: {
     profiles: { L1: { wishlist: ['cat-1'], totalSpend: 85000, referrals: 1, birthday: '1990-03-12' } },
     catalogue: [{ id: 'c2', sku: 'B', name: 'Kada', approxPrice: 365000 }, { id: 'c1', sku: 'A', name: 'Choker', approxPrice: 745000 }],
-    estimates: [], orders: [], services: [], batches: [],
+    estimates: [], orders: [], services: [],
     activity: [{ id: 'A1', leadId: 'L1', leadName: 'Neha', at, actor: 'Priya', type: 'note', summary: 'Note' }],
     teams: [{ id: 'sales', name: 'Sales team', members: ['Priya'], builtIn: true }],
     collections: [{ name: 'Bridal', team: 'Sales team', words: 'bridal, wedding', on: true }],

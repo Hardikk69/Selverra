@@ -1,7 +1,7 @@
 // Run: node --experimental-strip-types server/crm.check.ts
 import assert from 'node:assert/strict'
 import type { MetaData } from './meta.ts'
-import { AUTO_RULES, applyOps, autoAssign, can, fillDoc, freshDoc as blankDoc, fromLeadSource, leadNo, maskPhone, nightlySheet, numberLeads, scopeCrm, scopeFor, sheetTabs, viewDoc } from './crm.ts'
+import { AUTO_RULES, applyOps, autoAssign, reachedOf, can, fillDoc, freshDoc as blankDoc, fromLeadSource, leadNo, maskPhone, nightlySheet, numberLeads, scopeCrm, scopeFor, sheetTabs, viewDoc } from './crm.ts'
 
 // Automatic rules start off; the checks below run with every rule switched on.
 const freshDoc = (now?: Date) => {
@@ -23,8 +23,8 @@ const now = new Date('2026-12-05T05:30:00Z')
   assert.equal(plain.tasks.length, 0, 'rules are off until switched on')
   // A stored 'No reply' stage reads as Call 4.
   assert.equal(fillDoc({ leads: { a: { stage: 'No reply' } } }).leads.a.stage, 'Call 4')
-  // Busy times: only the owner sets them; managers see them, salespeople do not.
-  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '15:00', to: '17:00' } }], mira, now), 'Only the owner can block time.')
+  // Busy times: the owner and managers set them and see each other's; salespeople do neither.
+  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '15:00', to: '17:00' } }], priya, now), 'Only the owner and managers can block time.')
   assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '17:00', to: '15:00' } }], owner, now), 'Pick a start time before the end time.')
   assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '15:00', to: '17:00' } }], owner, now), null)
   assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's2', date: '2026-12-10', endDate: '2026-12-09', from: '09:00', to: '18:00' } }], owner, now), 'Pick an end date on or after the start date.')
@@ -32,7 +32,10 @@ const now = new Date('2026-12-05T05:30:00Z')
   assert.equal(plain.slots.find((x) => x.id === 's2')?.endDate, '2026-12-12')
   assert.equal(plain.slots.find((x) => x.id === 's2')?.by, owner.name)
   assert.equal(applyOps(plain, [{ t: 'unslot', id: 's2' }], owner, now), null)
-  assert.equal(viewDoc(plain, mira).slots.length, 1)
+  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 'm1', date: '2026-12-09', from: '10:00', to: '11:00' } }], mira, now), null)
+  assert.equal(applyOps(plain, [{ t: 'slot', slot: { id: 's1', date: '2026-12-09', from: '15:00', to: '16:00' } }], mira, now), 'You can only change your own busy time.')
+  assert.equal(applyOps(plain, [{ t: 'unslot', id: 's1' }], mira, now), 'You can only free your own busy time.')
+  assert.equal(viewDoc(plain, mira).slots.length, 2)
   assert.equal(viewDoc(plain, priya).slots.length, 0)
 }
 
@@ -132,7 +135,7 @@ assert.equal(maskPhone('No phone'), 'No phone')
 }
 // Shared module settings reach a salesperson; per-lead records only for their own leads, and their save keeps others'.
 v.modules = { rates: { '22K Yellow Gold': 7800 }, services: [{ leadId: 'a', id: 's1' }, { leadId: 'b', id: 's2' }] }
-assert.deepEqual(viewDoc(v, priya).modules, { rates: { '22K Yellow Gold': 7800 }, services: [{ leadId: 'a', id: 's1' }], catalogue: undefined, batches: undefined, estimates: [], orders: [], activity: [], profiles: {} })
+assert.deepEqual(viewDoc(v, priya).modules, { rates: { '22K Yellow Gold': 7800 }, services: [{ leadId: 'a', id: 's1' }], catalogue: undefined, estimates: [], orders: [], activity: [], profiles: {} })
 applyOps(v, [{ t: 'modules', v: { rates: { '22K Yellow Gold': 1 }, services: [] } }], priya, now)
 assert.deepEqual([v.modules.rates, v.modules.services], [{ '22K Yellow Gold': 7800 }, [{ leadId: 'b', id: 's2' }]])
 
@@ -346,4 +349,55 @@ console.log('stage bar call ok')
   assert.equal(applyOps(td, [{ t: 'task', task: { ...td.tasks[0], rep: 'Ravi' } }], owner, later), null)
   assert.equal(td.tasks[0].givenAt, later.toISOString())
   console.log('task given-by ok')
+}
+
+// Decisions are flags: the stage and its progress stay. Skipped stages are not reached. Soft delete. Extra collections.
+{
+  const d = blankDoc()
+  d.added.push({ id: 'k', name: 'Kavya', rep: 'Priya', stage: 'New lead', collection: 'Bridal' })
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { stage: 'Messaged' } }], priya, now), null)
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { stage: 'Visit scheduled', visitAt: '2026-12-09T15:00' } }], priya, now), null)
+  assert.deepEqual(d.leads.k.reached, ['New lead', 'Messaged', 'Visit scheduled'])
+  // Older leads count every stage up to theirs.
+  assert.deepEqual(reachedOf({}, 'Call 2'), ['New lead', 'Messaged', 'Call 1', 'Call 2'])
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { flag: 'Future contact' } }], priya, now), 'Pick the date to contact them again.')
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { flag: 'Future contact', followDate: '2027-01-05' } }], priya, now), null)
+  assert.equal(d.leads.k.stage, 'Visit scheduled')
+  assert.equal(d.tasks.filter((t) => t.type === 'Future contact' && t.date === '2027-01-05').length, 1, 'future task made even with the rule off')
+  assert.equal(applyOps(d, [{ t: 'call', id: 'k', outcome: 'Not interested' }], priya, now), null)
+  assert.equal(d.leads.k.flag, 'Not interested')
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { flag: '' } }], priya, now), null)
+  assert.equal(d.leads.k.flag, undefined)
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { stage: 'Not interested' } }], priya, now), 'That stage does not exist.')
+  // A stored decision stage turns into a flag on the stage it came from.
+  const old = fillDoc({ leads: { z: { stage: 'Not interested', log: [{ at: '', who: '', kind: 'stage', text: 'Stage: Call 2 → Not interested' }] } } })
+  assert.deepEqual([old.leads.z.stage, old.leads.z.flag], ['Call 2', 'Not interested'])
+  // Collections: the original is the owner's; others add.
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { collection: 'Polki' } }], mira, now), 'Only the owner can change the original collection. Add another one instead.')
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { collections: ['Polki'] } }], mira, now), null)
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { collections: [] } }], mira, now), 'Only the owner can remove a collection.')
+  assert.equal(applyOps(d, [{ t: 'lead', id: 'k', patch: { collection: 'Polki' } }], owner, now), null)
+  // Delete: owner or manager; restore: owner.
+  assert.equal(applyOps(d, [{ t: 'del', id: 'k' }], priya, now), 'Only the owner or a manager can delete a lead.')
+  assert.equal(applyOps(d, [{ t: 'del', id: 'k' }], mira, now), null)
+  assert.equal(d.leads.k.deleted?.by, 'Mira')
+  assert.equal(applyOps(d, [{ t: 'del', id: 'k', restore: true }], mira, now), 'Only the owner can restore a lead.')
+  assert.equal(applyOps(d, [{ t: 'del', id: 'k', restore: true }], owner, now), null)
+  assert.equal(d.leads.k.deleted, undefined)
+  console.log('flags, reached, delete, collections ok')
+}
+
+// Phone, email and date checks on contact edits and added leads.
+{
+  const d = blankDoc()
+  d.added.push({ id: 'p', name: 'Pooja', rep: 'Priya', stage: 'New lead', phone: 'No phone' })
+  const c = (contact: Record<string, string>) => applyOps(d, [{ t: 'lead', id: 'p', patch: { contact } }], owner, now)
+  for (const ok of ['9825012345', '+91 98250 12345', '09825012345', '91-98250-12345', '']) assert.equal(c({ phone: ok }), null, ok)
+  for (const bad of ['12345', '5825012345', '+1 9825012345', '98250123456']) assert.match(String(c({ phone: bad })), /10-digit/, bad)
+  assert.match(String(c({ email: 'nope@x' })), /valid email/)
+  assert.equal(c({ email: 'a@b.co' }), null)
+  assert.match(String(c({ birthday: '2026-02-30' })), /valid date/)
+  assert.equal(c({ birthday: '1990-02-28' }), null)
+  assert.match(String(applyOps(d, [{ t: 'add', lead: { id: 'q', name: 'Q', phone: '123' } }], owner, now)), /10-digit/)
+  console.log('validation ok')
 }

@@ -76,7 +76,7 @@ const KIND_PILL: Record<StageKind, string> = {
   Parked: 'bg-[#DDF3F1] text-[#0F5F58]',
 }
 const KIND_OF = (s: Stage): StageKind =>
-  s === 'Purchased' ? 'Won' : s === 'Not interested' ? 'Closed' : s === 'Future contact' ? 'Parked' : 'Working'
+  s === 'Purchased' ? 'Won' : 'Working'
 const FOLLOW_UP: Partial<Record<Stage, string>> = {
   'New lead': 'Within 15 minutes',
   Messaged: 'Next day',
@@ -85,7 +85,6 @@ const FOLLOW_UP: Partial<Record<Stage, string>> = {
   'Call 3': 'After 3 days',
   'Call 4': 'After 3 days',
   'Visit scheduled': 'Day before visit',
-  'Future contact': 'On the chosen date',
 }
 
 export function PipelineStages() {
