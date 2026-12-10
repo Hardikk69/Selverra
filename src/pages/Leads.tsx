@@ -135,7 +135,9 @@ function FilterBar({ bar }: { bar: Bar }) {
       </label>
       <Select wide label="Stage" value={f.stage} options={['All', ...STAGES]} onChange={set('stage')} />
       <Select wide label="Status" value={f.status} options={['All', 'Hot', 'Warm', 'Cold']} onChange={set('status')} />
-      <Select wide label="Decision" value={f.decision ?? 'Active'} options={['Active', 'Not interested', 'Future contact', 'All']} onChange={set('decision')} />
+      {SESSION.user!.role === 'sales' ? null : (
+        <Select wide label="Decision" value={f.decision ?? 'Active'} options={['Active', 'Not interested', 'Future contact', 'All']} onChange={set('decision')} />
+      )}
       {SESSION.user!.role === 'owner' && managers().length ? (
         <Select wide label="Manager" value={f.manager} options={['All', ...managers()]} onChange={set('manager')} />
       ) : null}
@@ -367,12 +369,12 @@ const LeadRow = memo(function LeadRow({ l, score, checked, onToggle, onOpen, onC
           >
             <SourceLogo source={l.source} />
             {l.name}
+            {l.no ? <span className="font-mono text-xs font-normal text-ink-soft">{leadNo(l.no)}</span> : null}
           </a>
           {l.metaName && l.metaName !== l.name ? (
             <span className="text-xs text-ink-soft">Meta: {l.metaName}</span>
           ) : null}
           <span className="text-xs text-ink-mute">
-            {l.no ? <span className="mr-1.5 font-mono text-ink-soft">{leadNo(l.no)}</span> : null}
             {l.phone}
             {/\d{10}/.test(l.phone.replace(/\D/g, '')) ? (
               <a href={waLink(l.phone)} target="_blank" rel="noreferrer" className="ml-1.5 font-semibold text-plum">
@@ -596,7 +598,9 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
   const bar = useFilters()
   const { rows } = bar
   const io = useLeadIO(go, bar)
-  const [bulk, setBulk] = useState<'assign' | 'stage' | null>(null)
+  const [bulk, setBulk] = useState<'assign' | 'delete' | null>(null)
+  // Server allows delete for owner and manager only (server/crm.ts 'del').
+  const mayDelete = SESSION.user?.role === 'owner' || SESSION.user?.role === 'manager'
   const [picked, setPicked] = useState<Record<string, true>>({})
   const [page, setPage] = useState(1)
 
@@ -671,7 +675,29 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
         return bulk === 'assign' ? (
           <AssignDialog leads={sel} onClose={() => setBulk(null)} onDone={done} />
         ) : (
-          <StageDialog leads={sel} onClose={() => setBulk(null)} onDone={done} />
+          <Modal title={`Delete ${sel.length} lead${sel.length === 1 ? '' : 's'}?`} onClose={() => setBulk(null)}>
+            <div className="flex flex-col gap-4">
+              <p className="m-0 text-[13px] text-ink-soft">
+                They leave every list, board and report, and their open tasks are closed. Nothing is erased: the owner can restore them from Leads → Deleted leads.
+              </p>
+              <div className="flex justify-end gap-2">
+                <button type="button" onClick={() => setBulk(null)} className="min-h-10 cursor-pointer rounded-[10px] border border-[#DCD5D1] bg-surface px-3.5 text-sm font-semibold text-ink-soft">
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const err = save(sel.map((l) => ({ t: 'del' as const, id: l.id })))
+                    if (err) return io.setToast(err)
+                    done(`${sel.length} lead${sel.length === 1 ? '' : 's'} deleted.`)
+                  }}
+                  className="min-h-10 cursor-pointer rounded-[10px] border-0 bg-bad px-4 text-sm font-semibold text-white"
+                >
+                  Delete
+                </button>
+              </div>
+            </div>
+          </Modal>
         )
       })() : null}
 
@@ -758,7 +784,7 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
       </Card>
 
       {/* Floating bulk bar: fixed at the bottom so ticking leads never shifts the table. */}
-      {pickedHere.length && (can('leads.assign') || can('leads.stage') || can('leads.export')) ? (
+      {pickedHere.length && (can('leads.assign') || mayDelete || can('leads.export')) ? (
         <div role="region" aria-label="Bulk actions" className="fixed bottom-6 left-1/2 z-40 flex -translate-x-1/2 items-center gap-3 rounded-xl bg-rail px-4 py-2.5 text-white shadow-2xl">
           <span className="flex items-center gap-2 whitespace-nowrap text-sm font-semibold">
             <span className="flex size-6 items-center justify-center rounded-full bg-white text-xs font-bold text-ink">{pickedHere.length}</span>
@@ -769,9 +795,10 @@ export function LeadsList({ go }: { go: (r: Route) => void }) {
               Assign to…
             </button>
           ) : null}
-          {can('leads.stage') ? (
-            <button type="button" onClick={() => setBulk('stage')} className="min-h-9 cursor-pointer rounded-lg border border-white/25 bg-white/10 px-3 text-[13px] font-semibold text-white hover:bg-white/20">
-              Change stage…
+          {mayDelete ? (
+            <button type="button" onClick={() => setBulk('delete')} className="flex min-h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-white/25 bg-white/10 px-3 text-[13px] font-semibold text-white hover:bg-bad">
+              <Trash2 size={14} />
+              Delete
             </button>
           ) : null}
           {can('leads.export') ? (
