@@ -1,8 +1,8 @@
 import { createPortal } from 'react-dom'
 import { Fragment, useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react'
-import { BarChart3, Bell, Bookmark, BookmarkCheck, CalendarHeart, Trash2, X, Gem, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, Store } from 'lucide-react'
+import { BarChart3, Bell, Bookmark, BookmarkCheck, CalendarHeart, Trash2, X, Gem, ChevronDown, LogOut, PanelLeftClose, PanelLeftOpen, Store, LifeBuoy } from 'lucide-react'
 import { canAs, DOC, PREVIEW, useCrm } from '../data/db'
-import { getOrders } from '../data/crm'
+import { getOrders, getTickets } from '../data/crm'
 import { LEADS, OPEN_LEAD, TASKS, VISITS, dayIso, leadNo } from '../data/store'
 import { logout, roleName, SESSION } from '../data/auth'
 import { avatar, type Lead, type Role } from '../data/types'
@@ -15,7 +15,6 @@ import {
   IconTasks,
 } from './icons'
 import { useDismiss } from './ui'
-import { TicketButton } from './Ticket'
 import emblem from '../assets/emblem.png'
 import wordmark from '../assets/wordmark.png'
 
@@ -48,6 +47,7 @@ export type Route =
   | 'events'
   | 'event'
   | 'collections'
+  | 'tickets'
 
 type NavItem = {
   route: Route
@@ -82,7 +82,7 @@ const NOT_MANAGER: Route[] = ['campaigns', 'campaign', 'reports', 'collections']
 export const routeOpen = (role: Role, r: Route) =>
   role === 'owner' ||
   (!(role === 'manager' && NOT_MANAGER.includes(r)) &&
-    !((role === 'sales' || role === 'bdm') && (r === 'reports' || r === 'collections')) &&
+    !((role === 'sales' || role === 'bdm') && (r === 'reports' || r === 'collections' || r === 'tickets')) &&
     (!SECTION[r] || canAs(role, `${SECTION[r]}.open`) === true))
 
 function navFor(role: Role): { main: NavItem[]; foot: NavItem[] } {
@@ -162,6 +162,7 @@ function allNav(role: Role): { main: NavItem[]; foot: NavItem[] } {
     { route: 'campaigns', label: 'Campaigns', icon: <IconCampaigns />, also: ['campaign'], section: 'Marketing' },
     { route: 'events', label: 'Events', icon: <CalendarHeart size={18} />, also: ['event'], section: 'Marketing' },
     { route: 'reports', label: 'Reports', icon: <BarChart3 size={18} />, section: 'Insights' },
+    { route: 'tickets', label: 'Tickets', icon: <LifeBuoy size={18} />, badge: badge(getTickets().filter((t) => t.status !== 'resolved').length, 'open', 'alert'), section: 'Insights' },
   ]
   const foot: NavItem[] = [{ route: 'settings', label: 'Settings', icon: <IconSettings /> }]
   return { main, foot }
@@ -340,7 +341,6 @@ function ProfileCard({ role, mini, go, withTop }: { role: Role; mini: boolean; g
         )}
         <span className={`flex shrink-0 items-center gap-0.5 ${mini ? 'flex-col' : ''}`}>
           <Alerts go={go} mini={mini} />
-          {me.role === 'owner' || me.role === 'manager' ? <TicketButton /> : null}
           <button
             type="button"
             onClick={() => logout()}

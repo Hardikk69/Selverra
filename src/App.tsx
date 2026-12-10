@@ -22,6 +22,7 @@ const EventsList = lazy(() => import('./pages/Events').then((m) => ({ default: m
 const Reports = lazy(() => import('./pages/Reports'))
 const Settings = lazy(() => import('./pages/Settings'))
 const Visits = lazy(() => import('./pages/Visits'))
+const Tickets = lazy(() => import('./pages/Tickets'))
 
 const ROUTES: Route[] = [
   'dashboard',
@@ -38,6 +39,7 @@ const ROUTES: Route[] = [
   'events',
   'event',
   'collections',
+  'tickets',
 ]
 
 const routeFromHash = (): Route => {
@@ -104,6 +106,8 @@ export default function App() {
         return <EventDetail go={go} />
       case 'collections':
         return <Collections go={go} />
+      case 'tickets':
+        return <Tickets go={go} />
       default:
         if (role === 'bdm') return <BdmDashboard go={go} />
         if (role === 'sales') return <SalesDashboard role={role} go={go} />

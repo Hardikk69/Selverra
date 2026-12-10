@@ -200,7 +200,11 @@ type StoreState = {
   rates?: { day: string; by: string; perGram: Record<string, number> }
   /** Repairs, old-gold exchanges and savings-scheme memberships, per lead. */
   services?: Service[]
+  /** Support tickets raised by the owner and managers (pages/Tickets.tsx). */
+  tickets?: Ticket[]
 }
+export type TicketStatus = 'pending' | 'in_progress' | 'resolved'
+export type Ticket = { id: string; number: number; title: string; body: string; status: TicketStatus; by: string; at: string; startedAt?: string; resolvedAt?: string }
 export const SERVICE_KINDS = ['Repair / resizing', 'Old gold exchange', 'Savings scheme'] as const
 export type Service = {
   id: string
@@ -231,6 +235,7 @@ function loadState(): StoreState {
     collections: parsed.collections?.length ? parsed.collections : undefined,
     rates: parsed.rates,
     services: parsed.services ?? [],
+    tickets: parsed.tickets ?? [],
   }
 }
 
@@ -293,6 +298,12 @@ export function savePipeline(order: string[], colors: Record<string, string>) {
 export function saveCollections(list: CollectionSetting[]) {
   state = { ...state, collections: list }
   applySettings()
+  return emit()
+}
+
+export const getTickets = () => state.tickets ?? []
+export function saveTickets(list: Ticket[]) {
+  state = { ...state, tickets: list }
   return emit()
 }
 
