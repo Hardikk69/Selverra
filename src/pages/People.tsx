@@ -1,6 +1,7 @@
 // Settings → People: the owner creates manager and salesperson accounts (email + password),
 // edits them, resets passwords and switches accounts off. A manager does the same for salespeople under them.
 import { useEffect, useState, type FormEvent } from 'react'
+import { ChevronDown } from 'lucide-react'
 import { Modal } from '../components/LeadIO'
 import { Avatar, Card, Pill, Toast } from '../components/ui'
 import {
@@ -47,13 +48,15 @@ export default function People() {
    * Accounts this user may change: all for the owner; for a manager, salespeople under them or under no manager.
    * The server sends a manager the email of exactly those accounts.
    */
-  const runs = (u: User) => isOwner || (me.role === 'manager' && u.role === 'sales' && !!u.email)
+  const runs = (u: User) => u.id !== 'owner' && (isOwner || (me.role === 'manager' && u.role === 'sales' && !!u.email))
   const [users, setUsers] = useState<User[] | null>(null)
   const [error, setError] = useState('')
   const [q, setQ] = useState('')
   const [editing, setEditing] = useState<User | 'new' | null>(null)
   const [shared, setShared] = useState<{ email: string; password: string } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const [closed, setClosed] = useState<Set<string>>(new Set())
+  const toggleGroup = (k: string) => setClosed((c) => (c.has(k) ? (c.delete(k), new Set(c)) : new Set(c).add(k)))
 
   const load = () =>
     listUsers().then(
@@ -152,7 +155,7 @@ export default function People() {
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {(
           [
-            ['Owners', 1 + count('owner'), ROLE_PILL.owner],
+            ['Owners', count('owner') + (me.id === 'owner' ? 1 : 0), ROLE_PILL.owner],
             ['Managers', count('manager'), ROLE_PILL.manager],
             ['Salespeople', count('sales'), ROLE_PILL.sales],
             ['BDMs', count('bdm'), ROLE_PILL.bdm],
@@ -206,7 +209,7 @@ export default function People() {
               <tbody>
                 <GroupHead title="Owners" sub="See everything, set access" cols={cols} />
                 {me.id === 'owner' && hit(me) ? (
-                  <tr className="border-t border-line-soft bg-[#FBF9F8]">
+                  <tr key="admin" className="border-t border-line-soft bg-[#FBF9F8]">
                     <td className="px-5 py-3">
                       <Person u={me} />
                     </td>
@@ -216,9 +219,8 @@ export default function People() {
                     <td className="px-3 py-3">
                       <Pill tone="bg-[#E7F5EC] text-[#1E6B3A]">Active</Pill>
                     </td>
-                    <td className="px-3 py-3 text-ink-soft">All</td>
                     <td className="px-3 py-3 text-ink-soft">—</td>
-                    <td className="px-5 py-3 text-right text-xs text-ink-mute">Set on the server</td>
+                    {canAdd ? <td className="px-5 py-3 text-right text-xs text-ink-mute">Set on the server</td> : null}
                   </tr>
                 ) : null}
                 {owners.map((u) => row(u, true))}
@@ -226,9 +228,9 @@ export default function People() {
             ) : null}
             {groups.map((g) => (
               <tbody key={g.key}>
-                <GroupHead title={g.title} sub={g.sub} cols={cols} />
+                <GroupHead title={g.title} sub={g.sub} cols={cols} open={!closed.has(g.key)} onToggle={() => toggleGroup(g.key)} />
                 {g.head ? row(g.head, true) : null}
-                {g.people.map((u) => row(u))}
+                {closed.has(g.key) ? null : g.people.map((u) => row(u))}
                 {g.head && !g.people.length ? (
                   <tr className="border-t border-line-soft">
                     <td colSpan={cols} className="py-3 pl-11 text-xs text-ink-mute">
@@ -272,12 +274,24 @@ export default function People() {
 }
 
 /** A team's heading row inside the people table. */
-function GroupHead({ title, sub, cols }: { title: string; sub: string; cols: number }) {
+function GroupHead({ title, sub, cols, open, onToggle }: { title: string; sub: string; cols: number; open?: boolean; onToggle?: () => void }) {
+  const text = (
+    <>
+      <span className="text-[13px] font-semibold text-ink">{title}</span>
+      <span className="ml-2 text-xs font-normal text-ink-mute">{sub}</span>
+    </>
+  )
   return (
     <tr className="border-t-2 border-line">
       <th scope="rowgroup" colSpan={cols} className="bg-surface px-5 pt-4 pb-2 text-left">
-        <span className="text-[13px] font-semibold text-ink">{title}</span>
-        <span className="ml-2 text-xs font-normal text-ink-mute">{sub}</span>
+        {onToggle ? (
+          <button type="button" aria-expanded={open} onClick={onToggle} className="flex cursor-pointer items-center gap-1.5 border-0 bg-transparent p-0 text-left">
+            <ChevronDown aria-hidden="true" size={16} className={`text-ink-mute transition-transform ${open ? '' : '-rotate-90'}`} />
+            {text}
+          </button>
+        ) : (
+          text
+        )}
       </th>
     </tr>
   )

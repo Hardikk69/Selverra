@@ -9,6 +9,7 @@ import {
   SALESPEOPLE,
   managers,
   leadBase,
+  leadLink,
   leadRow,
   matchesFilters,
   phoneKey,
@@ -421,6 +422,52 @@ export function AddLeadDialog({ onClose, onAdded }: { onClose: () => void; onAdd
   const dupe = phoneKey(v.phone).length >= 7 ? LEADS.find((l) => phoneKey(l.phone) === phoneKey(v.phone)) : undefined
   const ok = v.name.trim() && (v.phone.trim() || v.email.trim())
   const [err, setErr] = useState('')
+  const [added, setAdded] = useState<Lead | null>(null)
+  const [copied, setCopied] = useState(false)
+
+  if (added) {
+    // The server numbers the lead after the save; the link switches to SLN-… once it is back.
+    const saved = LEADS.find((l) => l.id === added.id) ?? added
+    // Like a new account's login: the filled-in details, ready to send on WhatsApp.
+    const msg = [
+      '*New lead*',
+      '',
+      ...([
+        ['Name', v.name.trim()],
+        ['Instagram / Meta', v.metaName.trim()],
+        ['Phone', v.phone.trim()],
+        ['Email', v.email.trim()],
+        ['Source', v.source],
+        ['Collection', v.collection === '—' ? '' : v.collection],
+        ['Salesperson', v.rep],
+        ['Note', v.note.trim()],
+        ['Added by', SESSION.user!.name],
+      ] as const)
+        .filter(([, x]) => x)
+        .map(([k, x]) => `${k}: ${x}`),
+      '',
+      `CRM: ${location.origin}`,
+      `Lead: ${leadLink(saved)}`,
+    ].join('\n')
+    const done = () => onAdded(added)
+    return (
+      <Modal title="Lead added: share it" onClose={done}>
+        <p className="m-0 text-[13px] text-ink-soft">Send these details on WhatsApp or copy them.</p>
+        <pre className="m-0 rounded-xl bg-well p-4 font-mono text-[13px] whitespace-pre-wrap text-ink">{msg}</pre>
+        <div className="flex flex-wrap justify-end gap-2">
+          <button type="button" className={SECONDARY} onClick={done}>
+            Open lead
+          </button>
+          <button type="button" className={SECONDARY} onClick={() => navigator.clipboard.writeText(msg).then(() => setCopied(true))}>
+            {copied ? 'Copied' : 'Copy details'}
+          </button>
+          <a href={`https://wa.me/?text=${encodeURIComponent(msg)}`} target="_blank" rel="noreferrer" className={`${PRIMARY} inline-flex items-center no-underline`}>
+            Share on WhatsApp
+          </a>
+        </div>
+      </Modal>
+    )
+  }
 
   const save = () => {
     const bad = fieldError('phone', v.phone) ?? fieldError('email', v.email)
@@ -442,7 +489,7 @@ export function AddLeadDialog({ onClose, onAdded }: { onClose: () => void; onAdd
     }
     const error = saveAddedLeads([lead])
     if (error) return setErr(error)
-    onAdded(lead)
+    setAdded(lead)
   }
 
   const text = (k: 'name' | 'phone' | 'email' | 'metaName', label: string, type = 'text', hint = '') => (

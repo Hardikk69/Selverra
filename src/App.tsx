@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { routeOpen, SETTINGS_TAB, Shell, type Route } from './components/Shell'
 import { SESSION } from './data/auth'
 import { PREVIEW, SAVE_ERROR, useCrm } from './data/db'
-import { MEMBERS } from './data/store'
+import { LEADS, MEMBERS, OPEN_LEAD, leadNo } from './data/store'
 import type { Role } from './data/types'
 import BdmDashboard from './pages/BdmDashboard'
 import Dashboard from './pages/Dashboard'
@@ -43,7 +43,14 @@ const ROUTES: Route[] = [
 ]
 
 const routeFromHash = (): Route => {
-  const r = window.location.hash.replace(/^#\/?/, '') as Route
+  const [r, arg] = window.location.hash.replace(/^#\/?/, '').split('/') as [Route, string?]
+  // #/lead/SLN-0007 (or #/lead/<id>): open that lead.
+  if (r === 'lead' && arg) {
+    const ref = decodeURIComponent(arg)
+    const isNo = /^SLN-\d+$/i.test(ref)
+    OPEN_LEAD.id = isNo ? '' : ref
+    OPEN_LEAD.no = isNo ? ref.toUpperCase() : ''
+  }
   // Sync Data and Team moved into Settings: old links open those tabs.
   if ((r as string) === 'sync' || (r as string) === 'teams') {
     SETTINGS_TAB.tab = r === ('sync' as Route) ? 'sync' : 'team'
@@ -66,7 +73,8 @@ export default function App() {
   }, [])
 
   const go = useCallback((r: Route) => {
-    const hash = `#/${r}`
+    const open = r === 'lead' ? LEADS.find((l) => l.id === OPEN_LEAD.id) : undefined
+    const hash = open ? `#/lead/${open.no ? leadNo(open.no) : open.id}` : `#/${r}`
     if (window.location.hash !== hash) window.location.hash = hash
     setRoute(r)
     window.scrollTo({ top: 0 })

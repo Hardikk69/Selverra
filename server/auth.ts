@@ -243,7 +243,9 @@ export async function handleAuth(req: Request, env: AuthEnv): Promise<Response |
   const runs = (a: Account) => isOwner || (me.role === 'manager' && a.role === 'sales' && (!a.managerId || reportsTo(a, me.id)))
   if (pathname === '/api/users' && req.method === 'GET') {
     // Everyone else needs names to assign leads and tasks, nothing more.
-    const users = accounts.filter((a) => runs(a) || a.active).map((a) => (runs(a) ? strip(a) : { id: a.id, name: a.name, role: a.role, active: a.active }))
+    const users: unknown[] = accounts.filter((a) => runs(a) || a.active).map((a) => (runs(a) ? strip(a) : { id: a.id, name: a.name, role: a.role, active: a.active }))
+    // The ADMIN_EMAIL owner is not an account: list it for everyone else too, by name and role.
+    if (me.id !== 'owner') users.unshift({ id: 'owner', name: env.ADMIN_NAME || 'Owner', role: 'owner', active: true })
     return json(200, { users })
   }
   if (!isOwner && me.role !== 'manager') return json(403, { error: 'Only the owner or a manager can change accounts.' })

@@ -77,7 +77,10 @@ export const SYNC = {
 
 /** Campaign and lead the detail screens show; set when one is clicked. */
 export const OPEN_CAMPAIGN = { id: '' }
-export const OPEN_LEAD = { id: '' }
+/** no: the SLN number from a #/lead/SLN-0007 link, used when id is empty. */
+export const OPEN_LEAD = { id: '', no: '' }
+/** A lead's own page, by its SLN number once it has one (else its id): what #/lead/... links open. */
+export const leadLink = (l: { id: string; no?: number }) => `${location.origin}/#/lead/${l.no ? leadNo(l.no) : l.id}`
 export const OPEN_EVENT = { id: '' }
 /** Salesperson the Tasks page's quick add starts assigned to ("+ Task" on the team dashboard), and whose tasks it opens on. */
 export const TASK_FOR = { rep: '', whose: '' }

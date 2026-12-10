@@ -123,7 +123,7 @@ function ContactDialog({ lead, field, value, onClose, onDone }: { lead: Lead; fi
 }
 
 export default function LeadDetail(props: Props) {
-  const L = LEADS.find((l) => l.id === OPEN_LEAD.id)
+  const L = OPEN_LEAD.id ? LEADS.find((l) => l.id === OPEN_LEAD.id) : LEADS.find((l) => !!l.no && leadNo(l.no) === OPEN_LEAD.no)
   if (L) return <LeadView key={L.id} L={L} {...props} />
   return (
     <Card className="flex flex-col items-start gap-3">
