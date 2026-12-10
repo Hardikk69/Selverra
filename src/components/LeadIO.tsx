@@ -3,7 +3,6 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Download } from 'lucide-react'
 import { collectionIn } from '../data/meta'
 import {
-  CAMPAIGNS,
   EXPORT_COLUMNS,
   LEADS,
   NO_FILTERS,
@@ -306,8 +305,18 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
   return (
     <div className="flex flex-col gap-5">
       <section className="flex flex-col gap-2">
-        <h3 className={STEP}>1. File</h3>
-        <div className="flex items-stretch gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className={STEP}>1. File</h3>
+          <button
+            type="button"
+            onClick={() => download(TEMPLATE, 'selverra-leads-template', 'xlsx')}
+            title="Download a template sheet with the expected column headings"
+            className="flex items-center gap-1 rounded text-xs font-semibold text-plum hover:underline focus-visible:outline-2 focus-visible:outline-plum"
+          >
+            <Download size={14} />
+            Download template
+          </button>
+        </div>
         <label
           onDragOver={(e) => (e.preventDefault(), setOver(true))}
           onDragLeave={() => setOver(false)}
@@ -333,17 +342,6 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
           </span>
           <span className={`${SECONDARY} hidden shrink-0 items-center sm:flex`}>{file ? 'Change file' : 'Browse'}</span>
         </label>
-        <button
-          type="button"
-          onClick={() => download(TEMPLATE, 'selverra-leads-template', 'xlsx')}
-          aria-label="Download the template sheet"
-          title="Download a template sheet with the expected column headings"
-          className={`${SECONDARY} flex shrink-0 items-center gap-1.5 self-center`}
-        >
-          <Download size={16} />
-          <span className="hidden md:inline">Template</span>
-        </button>
-        </div>
         {error ? (
           <p role="alert" className="m-0 text-xs font-semibold text-bad">
             {error}
@@ -389,12 +387,10 @@ export function ImportLeads({ onDone }: { onDone: (message: string) => void }) {
       <section className="flex flex-col gap-2">
         <h3 className={STEP}>{file ? '3' : '2'}. Settings</h3>
         <div className="grid gap-x-4 gap-y-3 sm:grid-cols-2">
-          <Select label="Source" value={opt.source} options={SOURCES} wide onChange={setO('source')} />
-          <Select label="Campaign" value={opt.campaign} options={['No campaign', ...new Set(CAMPAIGNS.map((c) => c.name))]} wide onChange={setO('campaign')} />
           <Select label="Assign to" value={opt.assign} options={ASSIGN} wide onChange={setO('assign')} />
           <Select label="If the phone is already in the CRM" value={opt.dupes} options={DUPES} wide onChange={setO('dupes')} />
         </div>
-        <p className="m-0 text-xs text-ink-mute">Source, campaign and salesperson are used only for rows where the file leaves them blank.</p>
+        <p className="m-0 text-xs text-ink-mute">The salesperson is used only for rows where the file leaves it blank.</p>
       </section>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-line-soft pt-4">
